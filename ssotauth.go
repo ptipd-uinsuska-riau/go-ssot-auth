@@ -80,14 +80,24 @@ func (s *SSOTAuth) RequireRole(role string) gin.HandlerFunc {
 
 // CheckPermission checks if a user has a specific permission
 // This is useful for programmatic permission checking outside of middleware
-func (s *SSOTAuth) CheckPermission(userID, sessionID, permission string) (bool, error) {
-	return s.ssotClient.CheckPermission(userID, sessionID, permission)
+// The token parameter is optional - if provided, it will be forwarded to SSOT
+func (s *SSOTAuth) CheckPermission(userID, sessionID, permission string, token ...string) (bool, error) {
+	t := ""
+	if len(token) > 0 {
+		t = token[0]
+	}
+	return s.ssotClient.CheckPermission(userID, sessionID, permission, t)
 }
 
 // CheckRole checks if a user has a specific role
 // This is useful for programmatic role checking outside of middleware
-func (s *SSOTAuth) CheckRole(userID, sessionID, role string) (bool, error) {
-	return s.ssotClient.CheckRole(userID, sessionID, role)
+// The token parameter is optional - if provided, it will be forwarded to SSOT
+func (s *SSOTAuth) CheckRole(userID, sessionID, role string, token ...string) (bool, error) {
+	t := ""
+	if len(token) > 0 {
+		t = token[0]
+	}
+	return s.ssotClient.CheckRole(userID, sessionID, role, t)
 }
 
 // ValidateToken validates a JWT token and returns the claims

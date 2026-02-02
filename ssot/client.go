@@ -28,7 +28,7 @@ func NewClient(baseURL string, appID string, timeout time.Duration) *Client {
 }
 
 // CheckPermission checks if a user has a specific permission
-func (c *Client) CheckPermission(userID, sessionID, permission string) (bool, error) {
+func (c *Client) CheckPermission(userID, sessionID, permission, token string) (bool, error) {
 	reqBody := CheckPermissionRequest{
 		UserID:     userID,
 		SessionID:  sessionID,
@@ -47,6 +47,9 @@ func (c *Client) CheckPermission(userID, sessionID, permission string) (bool, er
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -77,7 +80,7 @@ func (c *Client) CheckPermission(userID, sessionID, permission string) (bool, er
 }
 
 // CheckRole checks if a user has a specific role
-func (c *Client) CheckRole(userID, sessionID, role string) (bool, error) {
+func (c *Client) CheckRole(userID, sessionID, role, token string) (bool, error) {
 	reqBody := CheckRoleRequest{
 		UserID:    userID,
 		SessionID: sessionID,
@@ -96,6 +99,9 @@ func (c *Client) CheckRole(userID, sessionID, role string) (bool, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

@@ -46,8 +46,11 @@ func (m *Middleware) RequirePermission(permission string) gin.HandlerFunc {
 			return
 		}
 
+		// Get token from context to forward to SSOT
+		token, _ := auth.GetToken(c)
+
 		// Check permission via SSOT
-		hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission)
+		hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission, token)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"status":     0,
@@ -104,9 +107,12 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 			return
 		}
 
+		// Get token from context to forward to SSOT
+		token, _ := auth.GetToken(c)
+
 		// Check each permission until one is found
 		for _, permission := range permissions {
-			hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission)
+			hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission, token)
 			if err != nil {
 				continue // Try next permission
 			}
@@ -155,8 +161,11 @@ func (m *Middleware) RequireRole(role string) gin.HandlerFunc {
 			return
 		}
 
+		// Get token from context to forward to SSOT
+		token, _ := auth.GetToken(c)
+
 		// Check role via SSOT
-		hasRole, err := m.ssotClient.CheckRole(userID, sessionID, role)
+		hasRole, err := m.ssotClient.CheckRole(userID, sessionID, role, token)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"status":     0,
