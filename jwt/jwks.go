@@ -25,10 +25,13 @@ type JWKS struct {
 	now        func() time.Time
 	minRefetch time.Duration
 
-	mu        sync.Mutex
+	fetchMu   sync.Mutex // serializes network fetches (single-flight)
+	mu        sync.Mutex // guards the fields below; never held during HTTP
 	keys      map[string]ed25519.PublicKey
 	fetchedAt time.Time // last successful fetch
 	missAt    time.Time // last unknown-kid refetch attempt
+	failAt    time.Time // last failed fetch
+	lastErr   error     // last fetch error
 }
 
 // NewJWKS creates a JWKS key source. refresh <= 0 defaults to 5 minutes.
@@ -43,46 +46,91 @@ func NewJWKS(url string, client *http.Client, refresh time.Duration) *JWKS {
 }
 
 // Ed25519Key returns the key for kid, refetching when the cache is stale or the kid is unknown.
+// Failed fetches are retried at most once per minRefetch. When no keys are cached and the
+// fetch fails, the error wraps ErrKeySourceUnavailable.
 func (j *JWKS) Ed25519Key(ctx context.Context, kid string) (ed25519.PublicKey, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
 	now := j.now()
 
-	if j.keys == nil || now.Sub(j.fetchedAt) > j.refresh {
-		// Stale or empty: fetch; on error keep old keys if any.
-		if err := j.fetch(ctx, now); err != nil && j.keys == nil {
-			return nil, err
-		}
-	}
-	if k, ok := j.keys[kid]; ok {
+	j.mu.Lock()
+	k, ok := j.keys[kid]
+	fresh := j.keys != nil && now.Sub(j.fetchedAt) <= j.refresh
+	j.mu.Unlock()
+	if ok && fresh {
 		return k, nil
 	}
-	// Unknown kid: refetch, rate limited.
-	if j.missAt.IsZero() || now.Sub(j.missAt) >= j.minRefetch {
-		j.missAt = now
-		if err := j.fetch(ctx, now); err != nil && j.keys == nil {
-			return nil, err
+
+	j.fetchMu.Lock()
+	defer j.fetchMu.Unlock()
+
+	j.mu.Lock()
+	stale := j.keys == nil || now.Sub(j.fetchedAt) > j.refresh
+	backoff := !j.failAt.IsZero() && now.Sub(j.failAt) < j.minRefetch
+	j.mu.Unlock()
+	if stale && !backoff {
+		j.fetch(ctx, now)
+	}
+
+	j.mu.Lock()
+	k, ok = j.keys[kid]
+	hasKeys := j.keys != nil
+	lastErr := j.lastErr
+	j.mu.Unlock()
+	if ok {
+		return k, nil
+	}
+	if !hasKeys {
+		if lastErr == nil {
+			lastErr = ErrKeySourceUnavailable
 		}
-		if k, ok := j.keys[kid]; ok {
+		return nil, lastErr
+	}
+
+	// Unknown kid: refetch, rate limited.
+	j.mu.Lock()
+	allowed := (j.missAt.IsZero() || now.Sub(j.missAt) >= j.minRefetch) &&
+		(j.failAt.IsZero() || now.Sub(j.failAt) >= j.minRefetch)
+	if allowed {
+		j.missAt = now
+	}
+	j.mu.Unlock()
+	if allowed {
+		j.fetch(ctx, now)
+		j.mu.Lock()
+		k, ok = j.keys[kid]
+		j.mu.Unlock()
+		if ok {
 			return k, nil
 		}
 	}
 	return nil, ErrUnknownKey
 }
 
-// fetch must be called with j.mu held.
-func (j *JWKS) fetch(ctx context.Context, now time.Time) error {
+// fetch performs the HTTP request without holding mu, then records the outcome.
+// Must be called with fetchMu held.
+func (j *JWKS) fetch(ctx context.Context, now time.Time) {
+	keys, err := j.doFetch(ctx)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err != nil {
+		j.failAt = now
+		j.lastErr = fmt.Errorf("%w: %v", ErrKeySourceUnavailable, err)
+		return
+	}
+	j.keys, j.fetchedAt, j.failAt, j.lastErr = keys, now, time.Time{}, nil
+}
+
+func (j *JWKS) doFetch(ctx context.Context) (map[string]ed25519.PublicKey, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := j.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("jwks fetch: %w", err)
+		return nil, fmt.Errorf("jwks fetch: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
 	}
 	var doc struct {
 		Keys []struct {
@@ -93,7 +141,7 @@ func (j *JWKS) fetch(ctx context.Context, now time.Time) error {
 		} `json:"keys"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return fmt.Errorf("jwks decode: %w", err)
+		return nil, fmt.Errorf("jwks decode: %w", err)
 	}
 	keys := make(map[string]ed25519.PublicKey)
 	for _, k := range doc.Keys {
@@ -106,7 +154,5 @@ func (j *JWKS) fetch(ctx context.Context, now time.Time) error {
 		}
 		keys[k.Kid] = ed25519.PublicKey(raw)
 	}
-	j.keys = keys
-	j.fetchedAt = now
-	return nil
+	return keys, nil
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -153,5 +154,19 @@ func TestValidate_DelegationClaimsParsed(t *testing.T) {
 	c, err := NewService(testSecret).ValidateToken(tok)
 	if err != nil || !c.IsDelegated || c.DelegatedBy != "x" || len(c.UnitTurunan) != 1 {
 		t.Fatalf("err=%v c=%+v", err, c)
+	}
+}
+
+type downKeySource struct{}
+
+func (downKeySource) Ed25519Key(context.Context, string) (ed25519.PublicKey, error) {
+	return nil, fmt.Errorf("%w: down", ErrKeySourceUnavailable)
+}
+
+func TestValidate_KeySourceUnavailablePreserved(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	svc := NewService("", WithKeySource(downKeySource{}))
+	if _, err := svc.ValidateToken(signEd(t, priv, "ed-1", baseClaims(nil))); !errors.Is(err, ErrKeySourceUnavailable) {
+		t.Fatalf("err=%v", err)
 	}
 }

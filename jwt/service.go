@@ -22,6 +22,8 @@ var (
 	ErrAudienceNotAllowed = errors.New("token audience not allowed")
 	// ErrUnknownKey is returned when the token kid is not in the key source
 	ErrUnknownKey = errors.New("unknown signing key")
+	// ErrKeySourceUnavailable is returned when no signing keys could be obtained (e.g. JWKS fetch failed with nothing cached)
+	ErrKeySourceUnavailable = errors.New("key source unavailable")
 )
 
 // Service handles JWT operations
@@ -89,6 +91,8 @@ func (s *Service) ValidateTokenContext(ctx context.Context, tokenString string) 
 			return nil, ErrInvalidSignature
 		case errors.Is(err, ErrUnknownKey):
 			return nil, ErrUnknownKey
+		case errors.Is(err, ErrKeySourceUnavailable):
+			return nil, fmt.Errorf("%w: %v", ErrKeySourceUnavailable, err)
 		case errors.Is(err, ErrInvalidToken):
 			return nil, err
 		}

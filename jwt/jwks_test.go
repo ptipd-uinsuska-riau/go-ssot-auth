@@ -91,3 +91,44 @@ func TestJWKS_KeepsOldKeysOnFetchError(t *testing.T) {
 		t.Fatalf("permintaan=%d", n)
 	}
 }
+
+func TestJWKS_FailedRefreshBacksOff(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	var n int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&n, 1) > 1 {
+			http.Error(w, "boom", 500)
+			return
+		}
+		w.Write([]byte(jwksBody("ed-1", pub)))
+	}))
+	defer srv.Close()
+	j := NewJWKS(srv.URL, srv.Client(), time.Minute)
+	now := time.Now()
+	j.now = func() time.Time { return now }
+	if _, err := j.Ed25519Key(context.Background(), "ed-1"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Minute)
+	for i := 0; i < 3; i++ {
+		if _, err := j.Ed25519Key(context.Background(), "ed-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n != 2 {
+		t.Fatalf("permintaan=%d, ingin 2", n)
+	}
+}
+
+func TestJWKS_FetchErrorWithoutCacheIsUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", 500)
+	}))
+	defer srv.Close()
+	j := NewJWKS(srv.URL, srv.Client(), time.Minute)
+	for i := 0; i < 2; i++ {
+		if _, err := j.Ed25519Key(context.Background(), "ed-1"); !errors.Is(err, ErrKeySourceUnavailable) {
+			t.Fatalf("err=%v", err)
+		}
+	}
+}
