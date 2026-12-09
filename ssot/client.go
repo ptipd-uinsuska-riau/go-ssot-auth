@@ -2,11 +2,22 @@ package ssot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
+)
+
+var (
+	// ErrTokenRevoked: SSOT menjawab 401 pada validate-token (token kedaluwarsa/dicabut).
+	ErrTokenRevoked = errors.New("ssot: token revoked or expired")
+	// ErrEnvelope: SSOT menjawab HTTP 200 tetapi amplop berstatus != 1.
+	ErrEnvelope = errors.New("ssot: response envelope status is not 1")
+	// ErrUnavailable: galat jaringan, timeout, atau HTTP 5xx dari SSOT.
+	ErrUnavailable = errors.New("ssot: service unavailable")
 )
 
 // Client handles HTTP communication with SSOT
@@ -18,116 +29,138 @@ type Client struct {
 
 // NewClient creates a new SSOT client
 func NewClient(baseURL string, appID string, timeout time.Duration) *Client {
-	return &Client{
-		baseURL: baseURL,
-		appID:   appID,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+	return NewClientWithHTTP(baseURL, appID, &http.Client{Timeout: timeout})
+}
+
+// NewClientWithHTTP creates a client using the supplied http.Client.
+func NewClientWithHTTP(baseURL, appID string, hc *http.Client) *Client {
+	if hc == nil {
+		hc = &http.Client{}
 	}
+	return &Client{baseURL: baseURL, appID: appID, httpClient: hc}
+}
+
+// do sends the request and returns status code and body. Transport errors and
+// 5xx become ErrUnavailable. The token is never included in returned errors.
+func (c *Client) do(ctx context.Context, method, path string, payload any, token string) (int, []byte, error) {
+	var rd io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: failed to send request: %w", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: failed to read response: %w", ErrUnavailable, err)
+	}
+	if resp.StatusCode >= 500 {
+		return resp.StatusCode, body, fmt.Errorf("%w: SSOT returned status %d", ErrUnavailable, resp.StatusCode)
+	}
+	return resp.StatusCode, body, nil
+}
+
+// nonOKError builds the error for a non-200, non-5xx response.
+func nonOKError(code int, body []byte) error {
+	var errResp ErrorResponse
+	if err := json.Unmarshal(body, &errResp); err == nil && errResp.ErrorMsg != "" {
+		return fmt.Errorf("SSOT error: %s", errResp.ErrorMsg)
+	}
+	return fmt.Errorf("SSOT returned status %d", code)
+}
+
+// ValidateToken validates a token against SSOT (GET /v1/auth/validate-token).
+func (c *Client) ValidateToken(ctx context.Context, token string) (*ValidateTokenResult, error) {
+	code, body, err := c.do(ctx, http.MethodGet, "/v1/auth/validate-token", nil, token)
+	if err != nil {
+		return nil, err
+	}
+	if code == http.StatusUnauthorized {
+		return nil, ErrTokenRevoked
+	}
+	if code != http.StatusOK {
+		return nil, nonOKError(code, body)
+	}
+	var res ValidateTokenResult
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	if res.Status != 1 {
+		return nil, ErrEnvelope
+	}
+	return &res, nil
 }
 
 // CheckPermission checks if a user has a specific permission
 func (c *Client) CheckPermission(userID, sessionID, permission, token string) (bool, error) {
-	reqBody := CheckPermissionRequest{
+	return c.CheckPermissionContext(context.Background(), userID, sessionID, permission, token)
+}
+
+// CheckPermissionContext is CheckPermission with a caller-supplied context.
+func (c *Client) CheckPermissionContext(ctx context.Context, userID, sessionID, permission, token string) (bool, error) {
+	code, body, err := c.do(ctx, http.MethodPost, "/permission/check-permission", CheckPermissionRequest{
 		UserID:     userID,
 		SessionID:  sessionID,
 		AppID:      c.appID,
 		Permission: permission,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
+	}, token)
 	if err != nil {
-		return false, fmt.Errorf("failed to marshal request: %w", err)
+		return false, err
 	}
-
-	req, err := http.NewRequest("POST", c.baseURL+"/permission/check-permission", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return false, fmt.Errorf("failed to create request: %w", err)
+	if code != http.StatusOK {
+		return false, nonOKError(code, body)
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Check for error response
-	if resp.StatusCode != http.StatusOK {
-		var errResp ErrorResponse
-		if err := json.Unmarshal(body, &errResp); err == nil {
-			return false, fmt.Errorf("SSOT error: %s", errResp.ErrorMsg)
-		}
-		return false, fmt.Errorf("SSOT returned status %d", resp.StatusCode)
-	}
-
 	var response CheckPermissionResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return false, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
-
+	if response.Status != 1 {
+		return false, ErrEnvelope
+	}
 	return response.Data.HasPermission, nil
 }
 
 // CheckRole checks if a user has a specific role
 func (c *Client) CheckRole(userID, sessionID, role, token string) (bool, error) {
-	reqBody := CheckRoleRequest{
+	return c.CheckRoleContext(context.Background(), userID, sessionID, role, token)
+}
+
+// CheckRoleContext is CheckRole with a caller-supplied context.
+func (c *Client) CheckRoleContext(ctx context.Context, userID, sessionID, role, token string) (bool, error) {
+	code, body, err := c.do(ctx, http.MethodPost, "/permission/check-role", CheckRoleRequest{
 		UserID:    userID,
 		SessionID: sessionID,
 		AppID:     c.appID,
 		Role:      role,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
+	}, token)
 	if err != nil {
-		return false, fmt.Errorf("failed to marshal request: %w", err)
+		return false, err
 	}
-
-	req, err := http.NewRequest("POST", c.baseURL+"/permission/check-role", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return false, fmt.Errorf("failed to create request: %w", err)
+	if code != http.StatusOK {
+		return false, nonOKError(code, body)
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Check for error response
-	if resp.StatusCode != http.StatusOK {
-		var errResp ErrorResponse
-		if err := json.Unmarshal(body, &errResp); err == nil {
-			return false, fmt.Errorf("SSOT error: %s", errResp.ErrorMsg)
-		}
-		return false, fmt.Errorf("SSOT returned status %d", resp.StatusCode)
-	}
-
 	var response CheckRoleResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return false, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
-
+	if response.Status != 1 {
+		return false, ErrEnvelope
+	}
 	return response.Data.HasRole, nil
 }
-

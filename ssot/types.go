@@ -60,3 +60,13 @@ type ErrorResponse struct {
 	Details   map[string]string `json:"details,omitempty"`
 }
 
+
+// ValidateTokenResult is the (unwrapped) response of GET /v1/auth/validate-token.
+type ValidateTokenResult struct {
+	IDSDM     string `json:"id_sdm"`
+	UserID    string `json:"user_id"`
+	Email     string `json:"email"`
+	UnitID    string `json:"unit_id"`
+	TokenType string `json:"token_type"`
+	Status    int    `json:"status"`
+}
