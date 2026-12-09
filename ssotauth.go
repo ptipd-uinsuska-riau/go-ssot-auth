@@ -94,7 +94,7 @@ func New(config Config) *SSOTAuth {
 		mwOpts.CacheTTL = config.ValidateCacheTTL
 	}
 	authMiddleware := auth.NewMiddlewareWithOptions(jwtService, mwOpts)
-	permMiddleware := permission.NewMiddleware(ssotClient)
+	permMiddleware := permission.NewMiddlewareWithCache(ssotClient, config.PermissionCacheTTL)
 
 	return &SSOTAuth{
 		config:         config,

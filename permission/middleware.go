@@ -2,65 +2,126 @@ package permission
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptipd-uinsuska-riau/go-ssot-auth/auth"
+	"github.com/ptipd-uinsuska-riau/go-ssot-auth/internal/ttlcache"
 	"github.com/ptipd-uinsuska-riau/go-ssot-auth/ssot"
+)
+
+const (
+	cacheMaxEntries    = 10000
+	statusClientClosed = 499
 )
 
 // Middleware handles permission checking
 type Middleware struct {
 	ssotClient *ssot.Client
+	ttl        time.Duration
+	cache      *ttlcache.Cache[string, bool]
 }
 
-// NewMiddleware creates a new permission middleware
+// NewMiddleware creates a new permission middleware without caching.
 func NewMiddleware(ssotClient *ssot.Client) *Middleware {
-	return &Middleware{
-		ssotClient: ssotClient,
+	return NewMiddlewareWithCache(ssotClient, 0)
+}
+
+// NewMiddlewareWithCache creates a permission middleware that caches
+// definitive SSOT answers (granted or denied) for ttl. ttl <= 0 disables
+// caching. Errors are never cached.
+func NewMiddlewareWithCache(ssotClient *ssot.Client, ttl time.Duration) *Middleware {
+	m := &Middleware{ssotClient: ssotClient, ttl: ttl}
+	if ttl > 0 {
+		m.cache = ttlcache.New[string, bool](cacheMaxEntries)
 	}
+	return m
+}
+
+// identity reads the authenticated identity; on failure it writes the
+// response and returns ok=false.
+func identity(c *gin.Context) (userID, sessionID, token string, ok bool) {
+	userID, exists := auth.GetUserID(c)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"status":     0,
+			"error_code": "AUTH_REQUIRED",
+			"error_msg":  "Autentikasi diperlukan. Silakan login terlebih dahulu.",
+		})
+		c.Abort()
+		return "", "", "", false
+	}
+	sessionID, exists = auth.GetSessionID(c)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"status":     0,
+			"error_code": "SESSION_REQUIRED",
+			"error_msg":  "Session ID tidak ditemukan. Silakan login kembali.",
+		})
+		c.Abort()
+		return "", "", "", false
+	}
+	token, _ = auth.GetToken(c)
+	return userID, sessionID, token, true
+}
+
+// check answers a permission (isRole=false) or role check, using the cache
+// when enabled. The cache key never contains the token.
+func (m *Middleware) check(c *gin.Context, userID, sessionID, name, token string, isRole bool) (bool, error) {
+	prefix := "|perm:"
+	if isRole {
+		prefix = "|role:"
+	}
+	key := userID + "|" + sessionID + prefix + name
+	if m.cache != nil {
+		if v, ok := m.cache.Get(key); ok {
+			return v, nil
+		}
+	}
+	var (
+		allowed bool
+		err     error
+	)
+	if isRole {
+		allowed, err = m.ssotClient.CheckRoleContext(c.Request.Context(), userID, sessionID, name, token)
+	} else {
+		allowed, err = m.ssotClient.CheckPermissionContext(c.Request.Context(), userID, sessionID, name, token)
+	}
+	if err != nil {
+		return false, err
+	}
+	if m.cache != nil {
+		m.cache.Set(key, allowed, m.ttl)
+	}
+	return allowed, nil
+}
+
+// abortCheckFailed handles a failed SSOT check: 499 when the client went
+// away, otherwise 503 without leaking the internal error.
+func abortCheckFailed(c *gin.Context) {
+	if c.Request.Context().Err() != nil {
+		c.AbortWithStatus(statusClientClosed)
+		return
+	}
+	c.JSON(http.StatusServiceUnavailable, gin.H{
+		"status":     0,
+		"error_code": "PERMISSION_CHECK_FAILED",
+		"error_msg":  "Gagal memeriksa izin. Silakan coba lagi.",
+	})
+	c.Abort()
 }
 
 // RequirePermission returns a middleware that checks if user has the required permission
 func (m *Middleware) RequirePermission(permission string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Get user info from context (set by auth middleware)
-		userID, exists := auth.GetUserID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "AUTH_REQUIRED",
-				"error_msg":  "Autentikasi diperlukan. Silakan login terlebih dahulu.",
-			})
-			c.Abort()
+		userID, sessionID, token, ok := identity(c)
+		if !ok {
 			return
 		}
 
-		sessionID, exists := auth.GetSessionID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "SESSION_REQUIRED",
-				"error_msg":  "Session ID tidak ditemukan. Silakan login kembali.",
-			})
-			c.Abort()
-			return
-		}
-
-		// Get token from context to forward to SSOT
-		token, _ := auth.GetToken(c)
-
-		// Check permission via SSOT
-		hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission, token)
+		hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"status":     0,
-				"error_code": "PERMISSION_CHECK_FAILED",
-				"error_msg":  "Gagal memeriksa izin. Silakan coba lagi.",
-				"details": gin.H{
-					"error": err.Error(),
-				},
-			})
-			c.Abort()
+			abortCheckFailed(c)
 			return
 		}
 
@@ -81,40 +142,24 @@ func (m *Middleware) RequirePermission(permission string) gin.HandlerFunc {
 	}
 }
 
-// RequireAnyPermission returns a middleware that checks if user has any of the required permissions
+// RequireAnyPermission returns a middleware that checks if user has any of the required permissions.
+// If none is granted and every check failed, it answers 503; otherwise 403.
 func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Get user info from context
-		userID, exists := auth.GetUserID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "AUTH_REQUIRED",
-				"error_msg":  "Autentikasi diperlukan. Silakan login terlebih dahulu.",
-			})
-			c.Abort()
+		userID, sessionID, token, ok := identity(c)
+		if !ok {
 			return
 		}
 
-		sessionID, exists := auth.GetSessionID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "SESSION_REQUIRED",
-				"error_msg":  "Session ID tidak ditemukan. Silakan login kembali.",
-			})
-			c.Abort()
-			return
-		}
-
-		// Get token from context to forward to SSOT
-		token, _ := auth.GetToken(c)
-
-		// Check each permission until one is found
+		failures := 0
 		for _, permission := range permissions {
-			hasPermission, err := m.ssotClient.CheckPermission(userID, sessionID, permission, token)
+			hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
 			if err != nil {
-				continue // Try next permission
+				if c.Request.Context().Err() != nil {
+					break
+				}
+				failures++
+				continue
 			}
 			if hasPermission {
 				c.Next()
@@ -122,7 +167,11 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 			}
 		}
 
-		// No permission found
+		if c.Request.Context().Err() != nil || (failures > 0 && failures == len(permissions)) {
+			abortCheckFailed(c)
+			return
+		}
+
 		c.JSON(http.StatusForbidden, gin.H{
 			"status":     0,
 			"error_code": "PERMISSION_DENIED",
@@ -138,44 +187,14 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 // RequireRole returns a middleware that checks if user has the required role
 func (m *Middleware) RequireRole(role string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Get user info from context
-		userID, exists := auth.GetUserID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "AUTH_REQUIRED",
-				"error_msg":  "Autentikasi diperlukan. Silakan login terlebih dahulu.",
-			})
-			c.Abort()
+		userID, sessionID, token, ok := identity(c)
+		if !ok {
 			return
 		}
 
-		sessionID, exists := auth.GetSessionID(c)
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"status":     0,
-				"error_code": "SESSION_REQUIRED",
-				"error_msg":  "Session ID tidak ditemukan. Silakan login kembali.",
-			})
-			c.Abort()
-			return
-		}
-
-		// Get token from context to forward to SSOT
-		token, _ := auth.GetToken(c)
-
-		// Check role via SSOT
-		hasRole, err := m.ssotClient.CheckRole(userID, sessionID, role, token)
+		hasRole, err := m.check(c, userID, sessionID, role, token, true)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"status":     0,
-				"error_code": "ROLE_CHECK_FAILED",
-				"error_msg":  "Gagal memeriksa role. Silakan coba lagi.",
-				"details": gin.H{
-					"error": err.Error(),
-				},
-			})
-			c.Abort()
+			abortCheckFailed(c)
 			return
 		}
 
