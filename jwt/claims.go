@@ -12,6 +12,9 @@ type SSOTClaims struct {
 	IDSDM          string   `json:"id_sdm"`          // User UUID (e.g., "01987e74-ada6-7891-a0dd-296ae3bd22d1")
 	SessionID      string   `json:"session_id"`      // Session ID (e.g., "sess_813f53dd_1764756854")
 	TokenType      string   `json:"token_type"`      // Token type (usually "access")
+	UnitTurunan    []string `json:"unit_turunan"`    // Descendant unit IDs
+	IsDelegated    bool     `json:"is_delegated"`    // True when token is issued via delegation
+	DelegatedBy    string   `json:"delegated_by"`    // Delegator identifier
 	jwt.RegisteredClaims
 }
 
@@ -42,4 +45,3 @@ func (c *SSOTClaims) GetUserUnitID() string {
 func (c *SSOTClaims) GetSessionID() string {
 	return c.SessionID
 }
-

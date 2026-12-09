@@ -3,14 +3,14 @@
 Go library untuk authentication dan authorization menggunakan SSOT (Single Source of Truth) SDM-BE UIN Suska Riau.
 
 Library ini menyediakan middleware Gin yang mudah digunakan untuk:
-- ✅ **Local JWT verification** - Verifikasi signature JWT secara lokal tanpa memanggil SSOT
+- ✅ **JWT verification** - Verifikasi signature JWT secara lokal tanpa memanggil SSOT (`VerifyLocal`, bawaan), atau ditambah validasi token ke SSOT dengan cache (`VerifyRemote`)
 - ✅ **Permission checking** - Cek permission user via SSOT API
 - ✅ **Role checking** - Cek role user via SSOT API
 - ✅ **Context helpers** - Helper functions untuk mengambil user info dari context
 
 ## 🚀 Features
 
-- **API-First Approach**: Verifikasi JWT signature secara lokal, hanya permission check yang memanggil SSOT
+- **API-First Approach**: Verifikasi JWT signature secara lokal (mode `VerifyLocal`); hanya permission check yang memanggil SSOT. Mode `VerifyRemote` menambah validasi token ke SSOT (di-cache)
 - **Performance**: Mengurangi API calls ke SSOT dari 3 menjadi 1 per request (66% reduction)
 - **Easy to Use**: Simple API dengan Gin middleware
 - **Type Safe**: Fully typed dengan Go structs
@@ -107,6 +107,33 @@ func deleteUserHandler(c *gin.Context) {
 }
 ```
 
+## Konfigurasi yang dianjurkan
+
+Mode remote memvalidasi token ke SSOT (token yang dicabut ditolak paling lambat `ValidateCacheTTL` setelah pencabutan, bawaan 60 detik; nilai negatif mematikan cache sehingga pencabutan langsung berlaku), memeriksa `aud`, dan men-cache hasilnya:
+
+```go
+ssotAuth := ssotauth.New(ssotauth.Config{
+    BaseURL:            "https://be-sdm.uin-suska.ac.id",
+    SecretKey:          "your-secret-key",
+    AppID:              "YOUR-APP-ID",
+    Timeout:            30 * time.Second,
+    VerifyMode:         ssotauth.VerifyRemote,
+    ValidateCacheTTL:   time.Minute,       // bawaan 60s di mode remote; 0 = bawaan, negatif = matikan cache
+    PermissionCacheTTL: 5 * time.Minute,   // bawaan 0 = cache izin mati
+    AllowedAudiences:   []string{"YOUR-APP-ID"},
+})
+```
+
+Field tambahan: `JWKSURL` (token EdDSA diterima hanya bila `JWKSURL` diisi eksplisit atau `VerifyMode == VerifyRemote`; pada mode remote bawaannya `BaseURL + "/.well-known/jwks.json"`) dan `HTTPClient`.
+
+Rekomendasi mode remote: gunakan `Timeout` lebih pendek (mis. 5 detik) atau `HTTPClient` khusus untuk validasi, agar SSOT yang lambat tidak menahan request terlalu lama.
+
+Kode galat baru: `AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (4xx non-401 dari SSOT), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
+
+Konteks delegasi: `ssotauth.GetIsDelegated(c)` dan `ssotauth.GetDelegatedBy(c)`.
+
+Catatan: `ssotAuth.ValidateToken()` (programatik) hanya memverifikasi lokal, bahkan pada `VerifyRemote`; validasi remote hanya dijalankan oleh `AuthMiddleware()`.
+
 ## 📚 Documentation
 
 ### Configuration
@@ -117,13 +144,21 @@ type Config struct {
     SecretKey string        // JWT secret key
     AppID     string        // Application ID
     Timeout   time.Duration // HTTP timeout (default: 30s)
+
+    // Baru di v1.2.0 (semua opsional)
+    VerifyMode         VerifyMode    // VerifyLocal (bawaan) / VerifyRemote
+    AllowedAudiences   []string      // klaim aud yang diterima
+    JWKSURL            string        // bawaan BaseURL + /.well-known/jwks.json
+    ValidateCacheTTL   time.Duration // bawaan 60s di mode remote
+    PermissionCacheTTL time.Duration // bawaan 0 (mati)
+    HTTPClient         *http.Client
 }
 ```
 
 ### Middleware
 
 #### AuthMiddleware()
-Validates JWT token locally and sets user info in context.
+Validates JWT token locally (and against SSOT when `VerifyMode: VerifyRemote`) and sets user info in context.
 
 ```go
 api.Use(ssotAuth.AuthMiddleware())

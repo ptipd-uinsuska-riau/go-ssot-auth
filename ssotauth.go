@@ -1,6 +1,7 @@
 package ssotauth
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,15 +25,46 @@ type Config struct {
 	// Timeout is the HTTP client timeout for SSOT API calls
 	// Default: 30 seconds
 	Timeout time.Duration
+
+	// VerifyMode selects how tokens are verified. Default: VerifyLocal (v1.1 behaviour).
+	VerifyMode VerifyMode
+
+	// AllowedAudiences restricts accepted tokens to those whose aud overlaps this list (empty = any).
+	AllowedAudiences []string
+
+	// JWKSURL is where EdDSA public keys are fetched from. EdDSA is accepted only
+	// when this is set or VerifyMode == VerifyRemote.
+	// Default (VerifyRemote only): BaseURL + "/.well-known/jwks.json"
+	JWKSURL string
+
+	// ValidateCacheTTL is the max cache time of successful remote validations (VerifyRemote only).
+	// Default: 60 seconds
+	ValidateCacheTTL time.Duration
+
+	// PermissionCacheTTL is the cache time for permission checks. Default: 0 (disabled)
+	PermissionCacheTTL time.Duration
+
+	// HTTPClient is used for SSOT and JWKS calls. Default: client with Timeout.
+	HTTPClient *http.Client
 }
+
+// VerifyMode selects the token verification strategy.
+type VerifyMode int
+
+const (
+	// VerifyLocal verifies tokens locally only (zero value, v1.1 behaviour).
+	VerifyLocal VerifyMode = iota
+	// VerifyRemote additionally validates tokens against SSOT validate-token (cached).
+	VerifyRemote
+)
 
 // SSOTAuth is the main struct that provides authentication and authorization
 type SSOTAuth struct {
-	config           Config
-	jwtService       *jwt.Service
-	ssotClient       *ssot.Client
-	authMiddleware   *auth.Middleware
-	permMiddleware   *permission.Middleware
+	config         Config
+	jwtService     *jwt.Service
+	ssotClient     *ssot.Client
+	authMiddleware *auth.Middleware
+	permMiddleware *permission.Middleware
 }
 
 // New creates a new SSOTAuth instance
@@ -43,10 +75,30 @@ func New(config Config) *SSOTAuth {
 	}
 
 	// Initialize services
-	jwtService := jwt.NewService(config.SecretKey)
-	ssotClient := ssot.NewClient(config.BaseURL, config.AppID, config.Timeout)
-	authMiddleware := auth.NewMiddleware(jwtService)
-	permMiddleware := permission.NewMiddleware(ssotClient)
+	if config.HTTPClient == nil {
+		config.HTTPClient = &http.Client{Timeout: config.Timeout}
+	}
+	// Kunci EdDSA/JWKS hanya dipasang bila JWKSURL diisi eksplisit atau VerifyRemote;
+	// Config gaya v1.1 (VerifyLocal tanpa JWKSURL) tetap HS256-saja.
+	if config.JWKSURL == "" && config.VerifyMode == VerifyRemote {
+		config.JWKSURL = config.BaseURL + "/.well-known/jwks.json"
+	}
+	if config.ValidateCacheTTL == 0 {
+		config.ValidateCacheTTL = 60 * time.Second
+	}
+	jwtOpts := []jwt.Option{jwt.WithAllowedAudiences(config.AllowedAudiences...)}
+	if config.JWKSURL != "" {
+		jwtOpts = append(jwtOpts, jwt.WithKeySource(jwt.NewJWKS(config.JWKSURL, config.HTTPClient, 0)))
+	}
+	jwtService := jwt.NewService(config.SecretKey, jwtOpts...)
+	ssotClient := ssot.NewClientWithHTTP(config.BaseURL, config.AppID, config.HTTPClient)
+	mwOpts := auth.MiddlewareOptions{}
+	if config.VerifyMode == VerifyRemote {
+		mwOpts.Remote = ssotClient
+		mwOpts.CacheTTL = config.ValidateCacheTTL
+	}
+	authMiddleware := auth.NewMiddlewareWithOptions(jwtService, mwOpts)
+	permMiddleware := permission.NewMiddlewareWithCache(ssotClient, config.PermissionCacheTTL)
 
 	return &SSOTAuth{
 		config:         config,
@@ -108,6 +160,16 @@ func (s *SSOTAuth) ValidateToken(tokenString string) (*jwt.SSOTClaims, error) {
 
 // Helper functions exported for convenience
 
+// GetIsDelegated reports whether the token was issued via delegation
+func GetIsDelegated(c *gin.Context) bool {
+	return auth.GetIsDelegated(c)
+}
+
+// GetDelegatedBy returns the delegator identifier for a delegated token
+func GetDelegatedBy(c *gin.Context) (string, bool) {
+	return auth.GetDelegatedBy(c)
+}
+
 // GetUserID returns the user UUID from context
 func GetUserID(c *gin.Context) (string, bool) {
 	return auth.GetUserID(c)
@@ -157,4 +219,3 @@ func MustGetUserNIP(c *gin.Context) string {
 func MustGetSessionID(c *gin.Context) string {
 	return auth.MustGetSessionID(c)
 }
-

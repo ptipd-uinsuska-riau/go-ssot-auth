@@ -15,6 +15,12 @@ func main() {
 		SecretKey: "your-secret-key-here",
 		AppID:     "YOUR-APP-ID",
 		Timeout:   30 * time.Second,
+
+		// Konfigurasi yang dianjurkan (v1.2.0)
+		VerifyMode:         ssotauth.VerifyRemote,
+		ValidateCacheTTL:   time.Minute,
+		PermissionCacheTTL: 5 * time.Minute,
+		AllowedAudiences:   []string{"YOUR-APP-ID"},
 	}
 
 	ssotAuth := ssotauth.New(ssotConfig)
@@ -138,8 +144,8 @@ func getAdminDashboardHandler(c *gin.Context) {
 		"status":  1,
 		"message": "Admin dashboard data",
 		"data": gin.H{
-			"total_users":  100,
-			"active_users": 85,
+			"total_users":       100,
+			"active_users":      85,
 			"pending_approvals": 5,
 		},
 	})
@@ -156,4 +162,3 @@ func getAdminSettingsHandler(c *gin.Context) {
 		},
 	})
 }
-

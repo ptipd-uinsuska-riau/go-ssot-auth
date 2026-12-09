@@ -14,6 +14,8 @@ const (
 	KeySessionID   = "session_id"
 	KeyToken       = "token"
 	KeyClaims      = "claims"
+	KeyIsDelegated = "is_delegated"
+	KeyDelegatedBy = "delegated_by"
 )
 
 // GetUserID returns the user UUID from context
@@ -108,3 +110,22 @@ func MustGetSessionID(c *gin.Context) string {
 	return sessionID
 }
 
+// GetIsDelegated reports whether the token was issued via delegation
+func GetIsDelegated(c *gin.Context) bool {
+	v, exists := c.Get(KeyIsDelegated)
+	if !exists {
+		return false
+	}
+	b, _ := v.(bool)
+	return b
+}
+
+// GetDelegatedBy returns the delegator identifier for a delegated token
+func GetDelegatedBy(c *gin.Context) (string, bool) {
+	v, exists := c.Get(KeyDelegatedBy)
+	if !exists {
+		return "", false
+	}
+	s, ok := v.(string)
+	return s, ok
+}
