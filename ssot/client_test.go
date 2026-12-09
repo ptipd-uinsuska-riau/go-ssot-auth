@@ -201,3 +201,33 @@ func TestValidateToken_Other4xxRejected(t *testing.T) {
 		t.Fatalf("want ErrRejected only, got %v", err)
 	}
 }
+
+func TestValidateToken_RouteAndThrottleStatusesAreUnavailable(t *testing.T) {
+	for _, code := range []int{404, 405, 408, 429} {
+		code := code
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"status":0,"error_msg":"x"}`))
+		}))
+		_, err := NewClientWithHTTP(srv.URL, "app", srv.Client()).ValidateToken(context.Background(), "tok")
+		srv.Close()
+		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRejected) || errors.Is(err, ErrTokenRevoked) {
+			t.Fatalf("status %d: want ErrUnavailable only, got %v", code, err)
+		}
+	}
+}
+
+func TestCheck_401IsTokenRevoked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"status":0,"error_msg":"token revoked"}`))
+	}))
+	defer srv.Close()
+	c := NewClientWithHTTP(srv.URL, "app", srv.Client())
+	if _, err := c.CheckPermission("u", "s", "p", "tok"); !errors.Is(err, ErrTokenRevoked) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("permission: want ErrTokenRevoked, got %v", err)
+	}
+	if _, err := c.CheckRole("u", "s", "r", "tok"); !errors.Is(err, ErrTokenRevoked) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("role: want ErrTokenRevoked, got %v", err)
+	}
+}

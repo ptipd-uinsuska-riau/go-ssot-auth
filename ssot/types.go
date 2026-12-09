@@ -10,11 +10,11 @@ type CheckPermissionRequest struct {
 
 // CheckPermissionResponse represents the response from SSOT permission check
 type CheckPermissionResponse struct {
-	Status  int                    `json:"status"`
-	RC      int                    `json:"rc"`
-	Message string                 `json:"message"`
-	Data    PermissionData         `json:"data"`
-	TS      int64                  `json:"ts"`
+	Status  int            `json:"status"`
+	RC      int            `json:"rc"`
+	Message string         `json:"message"`
+	Data    PermissionData `json:"data"`
+	TS      int64          `json:"ts"`
 }
 
 // PermissionData contains the permission check result
@@ -59,7 +59,6 @@ type ErrorResponse struct {
 	ErrorMsg  string            `json:"error_msg"`
 	Details   map[string]string `json:"details,omitempty"`
 }
-
 
 // ValidateTokenResult is the (unwrapped) response of GET /v1/auth/validate-token.
 type ValidateTokenResult struct {

@@ -60,7 +60,7 @@ api.Use(ssotAuth.AuthMiddleware())
 
 ## Konfigurasi yang dianjurkan
 
-Mode remote memvalidasi token ke SSOT (token yang dicabut langsung ditolak), memeriksa `aud`, dan men-cache hasilnya:
+Mode remote memvalidasi token ke SSOT (token yang dicabut ditolak paling lambat `ValidateCacheTTL` setelah pencabutan, bawaan 60 detik; nilai negatif mematikan cache sehingga pencabutan langsung berlaku), memeriksa `aud`, dan men-cache hasilnya:
 
 ```go
 ssotAuth := ssotauth.New(ssotauth.Config{
@@ -75,7 +75,9 @@ ssotAuth := ssotauth.New(ssotauth.Config{
 })
 ```
 
-Field tambahan: `JWKSURL` (bawaan `BaseURL + "/.well-known/jwks.json"`, untuk token EdDSA) dan `HTTPClient`.
+Field tambahan: `JWKSURL` (token EdDSA diterima hanya bila `JWKSURL` diisi eksplisit atau `VerifyMode == VerifyRemote`; pada mode remote bawaannya `BaseURL + "/.well-known/jwks.json"`) dan `HTTPClient`.
+
+Rekomendasi mode remote: gunakan `Timeout` lebih pendek (mis. 5 detik) atau `HTTPClient` khusus untuk validasi, agar SSOT yang lambat tidak menahan request terlalu lama.
 
 Kode galat baru: `AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (4xx non-401 dari SSOT), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
 
@@ -95,7 +97,7 @@ api.Use(ssotAuth.AuthMiddleware())
 
 **What it does:**
 1. Extracts JWT token from `Authorization: Bearer <token>` header
-2. Verifies JWT signature locally using secretKey
+2. Verifies JWT signature locally using secretKey (in `VerifyRemote` mode it additionally validates the token against SSOT, cached)
 3. Validates token expiration
 4. Extracts user info from JWT claims
 5. Sets user info in Gin context

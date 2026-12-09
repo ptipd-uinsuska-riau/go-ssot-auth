@@ -32,8 +32,9 @@ type Config struct {
 	// AllowedAudiences restricts accepted tokens to those whose aud overlaps this list (empty = any).
 	AllowedAudiences []string
 
-	// JWKSURL is where EdDSA public keys are fetched from.
-	// Default: BaseURL + "/.well-known/jwks.json"
+	// JWKSURL is where EdDSA public keys are fetched from. EdDSA is accepted only
+	// when this is set or VerifyMode == VerifyRemote.
+	// Default (VerifyRemote only): BaseURL + "/.well-known/jwks.json"
 	JWKSURL string
 
 	// ValidateCacheTTL is the max cache time of successful remote validations (VerifyRemote only).
@@ -59,11 +60,11 @@ const (
 
 // SSOTAuth is the main struct that provides authentication and authorization
 type SSOTAuth struct {
-	config           Config
-	jwtService       *jwt.Service
-	ssotClient       *ssot.Client
-	authMiddleware   *auth.Middleware
-	permMiddleware   *permission.Middleware
+	config         Config
+	jwtService     *jwt.Service
+	ssotClient     *ssot.Client
+	authMiddleware *auth.Middleware
+	permMiddleware *permission.Middleware
 }
 
 // New creates a new SSOTAuth instance
@@ -77,16 +78,19 @@ func New(config Config) *SSOTAuth {
 	if config.HTTPClient == nil {
 		config.HTTPClient = &http.Client{Timeout: config.Timeout}
 	}
-	if config.JWKSURL == "" {
+	// Kunci EdDSA/JWKS hanya dipasang bila JWKSURL diisi eksplisit atau VerifyRemote;
+	// Config gaya v1.1 (VerifyLocal tanpa JWKSURL) tetap HS256-saja.
+	if config.JWKSURL == "" && config.VerifyMode == VerifyRemote {
 		config.JWKSURL = config.BaseURL + "/.well-known/jwks.json"
 	}
 	if config.ValidateCacheTTL == 0 {
 		config.ValidateCacheTTL = 60 * time.Second
 	}
-	jwtService := jwt.NewService(config.SecretKey,
-		jwt.WithKeySource(jwt.NewJWKS(config.JWKSURL, config.HTTPClient, 0)),
-		jwt.WithAllowedAudiences(config.AllowedAudiences...),
-	)
+	jwtOpts := []jwt.Option{jwt.WithAllowedAudiences(config.AllowedAudiences...)}
+	if config.JWKSURL != "" {
+		jwtOpts = append(jwtOpts, jwt.WithKeySource(jwt.NewJWKS(config.JWKSURL, config.HTTPClient, 0)))
+	}
+	jwtService := jwt.NewService(config.SecretKey, jwtOpts...)
 	ssotClient := ssot.NewClientWithHTTP(config.BaseURL, config.AppID, config.HTTPClient)
 	mwOpts := auth.MiddlewareOptions{}
 	if config.VerifyMode == VerifyRemote {
@@ -215,4 +219,3 @@ func MustGetUserNIP(c *gin.Context) string {
 func MustGetSessionID(c *gin.Context) string {
 	return auth.MustGetSessionID(c)
 }
-

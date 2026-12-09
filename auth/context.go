@@ -110,7 +110,6 @@ func MustGetSessionID(c *gin.Context) string {
 	return sessionID
 }
 
-
 // GetIsDelegated reports whether the token was issued via delegation
 func GetIsDelegated(c *gin.Context) bool {
 	v, exists := c.Get(KeyIsDelegated)

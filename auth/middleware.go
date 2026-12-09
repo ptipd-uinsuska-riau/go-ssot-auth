@@ -182,7 +182,7 @@ func (m *Middleware) verifyRemote(c *gin.Context, token string, claims *jwt.SSOT
 		switch {
 		case ctx.Err() != nil:
 			// client went away; nobody to answer
-			c.Abort()
+			c.AbortWithStatus(499)
 		case errors.Is(err, ssot.ErrTokenRevoked):
 			abortJSON(c, http.StatusUnauthorized, "AUTH_TOKEN_REVOKED", "Token autentikasi telah dicabut atau kadaluarsa. Silakan login kembali.")
 		case errors.Is(err, ssot.ErrRejected):

@@ -12,13 +12,13 @@ import (
 )
 
 var (
-	// ErrTokenRevoked: SSOT menjawab 401 pada validate-token (token kedaluwarsa/dicabut).
+	// ErrTokenRevoked: SSOT menjawab 401 pada validate-token / check-permission / check-role (token kedaluwarsa/dicabut).
 	ErrTokenRevoked = errors.New("ssot: token revoked or expired")
 	// ErrEnvelope: SSOT menjawab HTTP 200 tetapi amplop berstatus != 1.
 	ErrEnvelope = errors.New("ssot: response envelope status is not 1")
-	// ErrUnavailable: galat jaringan, timeout, atau HTTP 5xx dari SSOT.
+	// ErrUnavailable: galat jaringan, timeout, HTTP 5xx, atau 404/405/408/429 pada validate-token.
 	ErrUnavailable = errors.New("ssot: service unavailable")
-	// ErrRejected: SSOT menjawab 4xx selain 401 pada validate-token (token/permintaan ditolak).
+	// ErrRejected: SSOT menjawab 4xx selain 401/404/405/408/429 pada validate-token (token/permintaan ditolak).
 	ErrRejected = errors.New("ssot: token rejected")
 )
 
@@ -96,6 +96,11 @@ func (c *Client) ValidateToken(ctx context.Context, token string) (*ValidateToke
 	if code == http.StatusUnauthorized {
 		return nil, ErrTokenRevoked
 	}
+	switch code {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		// endpoint hilang / salah rute / throttling: masalah layanan, bukan token ditolak
+		return nil, fmt.Errorf("%w: SSOT returned status %d", ErrUnavailable, code)
+	}
 	if code != http.StatusOK {
 		return nil, fmt.Errorf("%w: %w", ErrRejected, nonOKError(code, body))
 	}
@@ -125,6 +130,9 @@ func (c *Client) CheckPermissionContext(ctx context.Context, userID, sessionID, 
 	if err != nil {
 		return false, err
 	}
+	if code == http.StatusUnauthorized {
+		return false, fmt.Errorf("%w: check-permission", ErrTokenRevoked)
+	}
 	if code != http.StatusOK {
 		return false, nonOKError(code, body)
 	}
@@ -153,6 +161,9 @@ func (c *Client) CheckRoleContext(ctx context.Context, userID, sessionID, role, 
 	}, token)
 	if err != nil {
 		return false, err
+	}
+	if code == http.StatusUnauthorized {
+		return false, fmt.Errorf("%w: check-role", ErrTokenRevoked)
 	}
 	if code != http.StatusOK {
 		return false, nonOKError(code, body)

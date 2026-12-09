@@ -144,8 +144,8 @@ func getAdminDashboardHandler(c *gin.Context) {
 		"status":  1,
 		"message": "Admin dashboard data",
 		"data": gin.H{
-			"total_users":  100,
-			"active_users": 85,
+			"total_users":       100,
+			"active_users":      85,
 			"pending_approvals": 5,
 		},
 	})
@@ -162,4 +162,3 @@ func getAdminSettingsHandler(c *gin.Context) {
 		},
 	})
 }
-

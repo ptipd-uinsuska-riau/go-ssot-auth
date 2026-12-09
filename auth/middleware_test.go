@@ -279,7 +279,7 @@ func TestAuth_RequestCancelledNo503Body(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := doCtx(newRouter(remoteMW(f, testSecret, time.Minute), ok), ctx, mkToken(t, testSecret, nil))
-	if w.Body.Len() != 0 || w.Code == 503 {
+	if w.Body.Len() != 0 || w.Code != 499 {
 		t.Fatalf("code=%d body=%q", w.Code, w.Body)
 	}
 }

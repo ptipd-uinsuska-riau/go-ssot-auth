@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -97,10 +98,20 @@ func (m *Middleware) check(c *gin.Context, userID, sessionID, name, token string
 }
 
 // abortCheckFailed handles a failed SSOT check: 499 when the client went
-// away, otherwise 503 without leaking the internal error.
-func abortCheckFailed(c *gin.Context) {
+// away, 401 AUTH_TOKEN_REVOKED when SSOT rejected the token, otherwise 503
+// without leaking the internal error.
+func abortCheckFailed(c *gin.Context, err error) {
 	if c.Request.Context().Err() != nil {
 		c.AbortWithStatus(statusClientClosed)
+		return
+	}
+	if errors.Is(err, ssot.ErrTokenRevoked) {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"status":     0,
+			"error_code": "AUTH_TOKEN_REVOKED",
+			"error_msg":  "Token autentikasi telah dicabut atau kadaluarsa. Silakan login kembali.",
+		})
+		c.Abort()
 		return
 	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -121,7 +132,7 @@ func (m *Middleware) RequirePermission(permission string) gin.HandlerFunc {
 
 		hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
 		if err != nil {
-			abortCheckFailed(c)
+			abortCheckFailed(c, err)
 			return
 		}
 
@@ -152,13 +163,19 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 		}
 
 		failures := 0
+		var lastErr error
 		for _, permission := range permissions {
 			hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
 			if err != nil {
 				if c.Request.Context().Err() != nil {
 					break
 				}
+				if errors.Is(err, ssot.ErrTokenRevoked) {
+					abortCheckFailed(c, err)
+					return
+				}
 				failures++
+				lastErr = err
 				continue
 			}
 			if hasPermission {
@@ -168,7 +185,7 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 		}
 
 		if c.Request.Context().Err() != nil || (failures > 0 && failures == len(permissions)) {
-			abortCheckFailed(c)
+			abortCheckFailed(c, lastErr)
 			return
 		}
 
@@ -194,7 +211,7 @@ func (m *Middleware) RequireRole(role string) gin.HandlerFunc {
 
 		hasRole, err := m.check(c, userID, sessionID, role, token, true)
 		if err != nil {
-			abortCheckFailed(c)
+			abortCheckFailed(c, err)
 			return
 		}
 

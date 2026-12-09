@@ -28,6 +28,9 @@ func fakeSSOT(t *testing.T, calls *int32, answers map[string]string) *ssot.Clien
 		for name, a := range answers {
 			if strings.Contains(body, `"`+name+`"`) {
 				switch a {
+				case "revoked":
+					w.WriteHeader(http.StatusUnauthorized)
+					w.Write([]byte(`{"status":0,"error_msg":"rahasia-internal"}`))
 				case "ok":
 					w.Write([]byte(`{"status":1,"data":{"has_permission":true,"has_role":true}}`))
 				case "no":
@@ -156,4 +159,50 @@ func TestPerm_CancelledContextIs499(t *testing.T) {
 	if w.Code != 499 || w.Body.Len() != 0 {
 		t.Fatalf("code %d body %q", w.Code, w.Body.String())
 	}
+}
+
+func assertRevoked401(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "AUTH_TOKEN_REVOKED") {
+		t.Fatalf("code %d body %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "rahasia") {
+		t.Fatalf("bocor: %s", w.Body.String())
+	}
+}
+
+func TestPerm_RevokedIs401NotCached(t *testing.T) {
+	var calls int32
+	m := NewMiddlewareWithCache(fakeSSOT(t, &calls, map[string]string{"p1": "revoked"}), time.Minute)
+	var w *httptest.ResponseRecorder
+	for i := 0; i < 2; i++ {
+		w = run(m.RequirePermission("p1"), context.Background())
+	}
+	assertRevoked401(t, w)
+	if calls != 2 {
+		t.Fatalf("401 tidak boleh di-cache, calls=%d", calls)
+	}
+}
+
+func TestRole_RevokedIs401NotCached(t *testing.T) {
+	var calls int32
+	m := NewMiddlewareWithCache(fakeSSOT(t, &calls, map[string]string{"r1": "revoked"}), time.Minute)
+	var w *httptest.ResponseRecorder
+	for i := 0; i < 2; i++ {
+		w = run(m.RequireRole("r1"), context.Background())
+	}
+	assertRevoked401(t, w)
+	if calls != 2 {
+		t.Fatalf("401 tidak boleh di-cache, calls=%d", calls)
+	}
+}
+
+func TestPermAny_AnyRevokedIs401(t *testing.T) {
+	var calls int32
+	// "a" ditolak (403 path), "b" dicabut, "c" diberikan -> tetap 401 selama ada yang dicabut sebelum granted
+	m := NewMiddleware(fakeSSOT(t, &calls, map[string]string{"a": "no", "b": "revoked", "c": "ok"}))
+	assertRevoked401(t, run(m.RequireAnyPermission("a", "b", "c"), context.Background()))
+	// revoked bercampur galat biasa tetap 401
+	m2 := NewMiddleware(fakeSSOT(t, &calls, map[string]string{"a": "err", "b": "revoked"}))
+	assertRevoked401(t, run(m2.RequireAnyPermission("a", "b"), context.Background()))
 }
