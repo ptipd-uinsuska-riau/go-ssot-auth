@@ -1,6 +1,7 @@
 package ssotauth
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,7 +25,37 @@ type Config struct {
 	// Timeout is the HTTP client timeout for SSOT API calls
 	// Default: 30 seconds
 	Timeout time.Duration
+
+	// VerifyMode selects how tokens are verified. Default: VerifyLocal (v1.1 behaviour).
+	VerifyMode VerifyMode
+
+	// AllowedAudiences restricts accepted tokens to those whose aud overlaps this list (empty = any).
+	AllowedAudiences []string
+
+	// JWKSURL is where EdDSA public keys are fetched from.
+	// Default: BaseURL + "/.well-known/jwks.json"
+	JWKSURL string
+
+	// ValidateCacheTTL is the max cache time of successful remote validations (VerifyRemote only).
+	// Default: 60 seconds
+	ValidateCacheTTL time.Duration
+
+	// PermissionCacheTTL is the cache time for permission checks. Default: 0 (disabled)
+	PermissionCacheTTL time.Duration
+
+	// HTTPClient is used for SSOT and JWKS calls. Default: client with Timeout.
+	HTTPClient *http.Client
 }
+
+// VerifyMode selects the token verification strategy.
+type VerifyMode int
+
+const (
+	// VerifyLocal verifies tokens locally only (zero value, v1.1 behaviour).
+	VerifyLocal VerifyMode = iota
+	// VerifyRemote additionally validates tokens against SSOT validate-token (cached).
+	VerifyRemote
+)
 
 // SSOTAuth is the main struct that provides authentication and authorization
 type SSOTAuth struct {
@@ -43,9 +74,26 @@ func New(config Config) *SSOTAuth {
 	}
 
 	// Initialize services
-	jwtService := jwt.NewService(config.SecretKey)
-	ssotClient := ssot.NewClient(config.BaseURL, config.AppID, config.Timeout)
-	authMiddleware := auth.NewMiddleware(jwtService)
+	if config.HTTPClient == nil {
+		config.HTTPClient = &http.Client{Timeout: config.Timeout}
+	}
+	if config.JWKSURL == "" {
+		config.JWKSURL = config.BaseURL + "/.well-known/jwks.json"
+	}
+	if config.ValidateCacheTTL == 0 {
+		config.ValidateCacheTTL = 60 * time.Second
+	}
+	jwtService := jwt.NewService(config.SecretKey,
+		jwt.WithKeySource(jwt.NewJWKS(config.JWKSURL, config.HTTPClient, 0)),
+		jwt.WithAllowedAudiences(config.AllowedAudiences...),
+	)
+	ssotClient := ssot.NewClientWithHTTP(config.BaseURL, config.AppID, config.HTTPClient)
+	mwOpts := auth.MiddlewareOptions{}
+	if config.VerifyMode == VerifyRemote {
+		mwOpts.Remote = ssotClient
+		mwOpts.CacheTTL = config.ValidateCacheTTL
+	}
+	authMiddleware := auth.NewMiddlewareWithOptions(jwtService, mwOpts)
 	permMiddleware := permission.NewMiddleware(ssotClient)
 
 	return &SSOTAuth{
@@ -107,6 +155,16 @@ func (s *SSOTAuth) ValidateToken(tokenString string) (*jwt.SSOTClaims, error) {
 }
 
 // Helper functions exported for convenience
+
+// GetIsDelegated reports whether the token was issued via delegation
+func GetIsDelegated(c *gin.Context) bool {
+	return auth.GetIsDelegated(c)
+}
+
+// GetDelegatedBy returns the delegator identifier for a delegated token
+func GetDelegatedBy(c *gin.Context) (string, bool) {
+	return auth.GetDelegatedBy(c)
+}
 
 // GetUserID returns the user UUID from context
 func GetUserID(c *gin.Context) (string, bool) {

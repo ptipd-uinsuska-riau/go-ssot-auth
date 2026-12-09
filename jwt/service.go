@@ -146,3 +146,6 @@ func (s *Service) ParseTokenWithoutValidation(tokenString string) (*SSOTClaims, 
 
 	return claims, nil
 }
+
+// HasSecret reports whether an HS256 secret is configured.
+func (s *Service) HasSecret() bool { return s.secretKey != "" }
