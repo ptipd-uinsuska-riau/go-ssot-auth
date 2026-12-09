@@ -18,6 +18,8 @@ var (
 	ErrEnvelope = errors.New("ssot: response envelope status is not 1")
 	// ErrUnavailable: galat jaringan, timeout, atau HTTP 5xx dari SSOT.
 	ErrUnavailable = errors.New("ssot: service unavailable")
+	// ErrRejected: SSOT menjawab 4xx selain 401 pada validate-token (token/permintaan ditolak).
+	ErrRejected = errors.New("ssot: token rejected")
 )
 
 // Client handles HTTP communication with SSOT
@@ -95,7 +97,7 @@ func (c *Client) ValidateToken(ctx context.Context, token string) (*ValidateToke
 		return nil, ErrTokenRevoked
 	}
 	if code != http.StatusOK {
-		return nil, nonOKError(code, body)
+		return nil, fmt.Errorf("%w: %w", ErrRejected, nonOKError(code, body))
 	}
 	var res ValidateTokenResult
 	if err := json.Unmarshal(body, &res); err != nil {

@@ -129,10 +129,8 @@ func (m *Middleware) Authenticate() gin.HandlerFunc {
 		if remoteOnly {
 			claims, err = m.jwtService.ParseTokenWithoutValidation(token)
 			if err == nil {
-				switch {
-				case claims.TokenType != "" && claims.TokenType != "access":
-					err = jwt.ErrWrongTokenType
-				case claims.ExpiresAt != nil && !claims.ExpiresAt.After(m.now()):
+				if err = m.jwtService.CheckClaims(claims); err == nil &&
+					claims.ExpiresAt != nil && !claims.ExpiresAt.After(m.now()) {
 					err = jwt.ErrTokenExpired
 				}
 			}
@@ -187,6 +185,8 @@ func (m *Middleware) verifyRemote(c *gin.Context, token string, claims *jwt.SSOT
 			c.Abort()
 		case errors.Is(err, ssot.ErrTokenRevoked):
 			abortJSON(c, http.StatusUnauthorized, "AUTH_TOKEN_REVOKED", "Token autentikasi telah dicabut atau kadaluarsa. Silakan login kembali.")
+		case errors.Is(err, ssot.ErrRejected):
+			abortTokenError(c, jwt.ErrInvalidToken)
 		default:
 			abortUnavailable(c)
 		}

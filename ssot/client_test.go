@@ -188,3 +188,16 @@ func TestContextCancelIsUnavailable(t *testing.T) {
 		t.Fatalf("want ErrUnavailable wrapping Canceled, got %v", err)
 	}
 }
+
+func TestValidateToken_Other4xxRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"status":0,"error_msg":"bad"}`))
+	}))
+	defer srv.Close()
+
+	_, err := NewClientWithHTTP(srv.URL, "app", srv.Client()).ValidateToken(context.Background(), "tok")
+	if !errors.Is(err, ErrRejected) || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrTokenRevoked) {
+		t.Fatalf("want ErrRejected only, got %v", err)
+	}
+}

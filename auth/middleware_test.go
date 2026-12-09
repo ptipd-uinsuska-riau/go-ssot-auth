@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -279,5 +281,61 @@ func TestAuth_RequestCancelledNo503Body(t *testing.T) {
 	w := doCtx(newRouter(remoteMW(f, testSecret, time.Minute), ok), ctx, mkToken(t, testSecret, nil))
 	if w.Body.Len() != 0 || w.Code == 503 {
 		t.Fatalf("code=%d body=%q", w.Code, w.Body)
+	}
+}
+
+func TestAuth_RemoteNoSecretEnforcesAudience(t *testing.T) {
+	f := newFakeSSOT(t, 200, okBody)
+	svc := jwt.NewService("", jwt.WithAllowedAudiences("sitasi"))
+	r := newRouter(NewMiddlewareWithOptions(svc, MiddlewareOptions{Remote: f.client(), CacheTTL: time.Minute}), ok)
+	w := do(r, mkToken(t, "x", func(c *jwt.SSOTClaims) { c.Audience = []string{"lain"} }))
+	if w.Code != 401 || errCode(t, w) != "AUTH_TOKEN_AUDIENCE" {
+		t.Fatalf("code=%d %s", w.Code, w.Body)
+	}
+	if f.calls.Load() != 0 {
+		t.Fatal("remote called")
+	}
+	if w := do(r, mkToken(t, "x", func(c *jwt.SSOTClaims) { c.Audience = []string{"sitasi"} })); w.Code != 200 {
+		t.Fatalf("code=%d %s", w.Code, w.Body)
+	}
+}
+
+func TestAuth_KeySourceUnavailable503(t *testing.T) {
+	jw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer jw.Close()
+	svc := jwt.NewService("", jwt.WithKeySource(jwt.NewJWKS(jw.URL, jw.Client(), time.Minute)))
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	tk := gojwt.NewWithClaims(gojwt.SigningMethodEdDSA, &jwt.SSOTClaims{IDSDM: "u", TokenType: "access"})
+	tk.Header["kid"] = "k1"
+	tok, err := tk.SignedString(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeSSOT(t, 200, okBody)
+	for name, m := range map[string]*Middleware{
+		"local":  NewMiddleware(svc),
+		"remote": NewMiddlewareWithOptions(svc, MiddlewareOptions{Remote: f.client(), CacheTTL: time.Minute}),
+	} {
+		w := do(newRouter(m, ok), tok)
+		if w.Code != 503 || errCode(t, w) != "AUTH_SSOT_UNAVAILABLE" {
+			t.Fatalf("%s: code=%d %s", name, w.Code, w.Body)
+		}
+	}
+	if f.calls.Load() != 0 {
+		t.Fatal("remote called")
+	}
+}
+
+func TestAuth_Remote4xxIsTokenInvalid401(t *testing.T) {
+	f := newFakeSSOT(t, 400, `{"status":0,"error_msg":"bad"}`)
+	r := newRouter(remoteMW(f, testSecret, time.Minute), ok)
+	tok := mkToken(t, testSecret, nil)
+	for i := 0; i < 2; i++ {
+		if w := do(r, tok); w.Code != 401 || errCode(t, w) != "AUTH_TOKEN_INVALID" {
+			t.Fatalf("code=%d %s", w.Code, w.Body)
+		}
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("rejection cached: calls=%d", f.calls.Load())
 	}
 }

@@ -108,15 +108,23 @@ func (s *Service) ValidateTokenContext(ctx context.Context, tokenString string) 
 		return nil, ErrTokenExpired
 	}
 
-	if claims.TokenType != "" && claims.TokenType != "access" {
-		return nil, ErrWrongTokenType
-	}
-
-	if len(s.audiences) > 0 && !audienceAllowed(claims.Audience, s.audiences) {
-		return nil, ErrAudienceNotAllowed
+	if err := s.CheckClaims(claims); err != nil {
+		return nil, err
 	}
 
 	return claims, nil
+}
+
+// CheckClaims applies the token_type and audience policy to claims whose signature
+// was verified elsewhere (or deliberately not verified, see remote mode).
+func (s *Service) CheckClaims(claims *SSOTClaims) error {
+	if claims.TokenType != "" && claims.TokenType != "access" {
+		return ErrWrongTokenType
+	}
+	if len(s.audiences) > 0 && !audienceAllowed(claims.Audience, s.audiences) {
+		return ErrAudienceNotAllowed
+	}
+	return nil
 }
 
 func audienceAllowed(got []string, allowed []string) bool {
