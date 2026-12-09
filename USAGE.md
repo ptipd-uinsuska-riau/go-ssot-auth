@@ -3,6 +3,7 @@
 ## Table of Contents
 
 - [Installation](#installation)
+- [Konfigurasi yang dianjurkan](#konfigurasi-yang-dianjurkan)
 - [Basic Setup](#basic-setup)
 - [Authentication](#authentication)
 - [Authorization](#authorization)
@@ -56,6 +57,31 @@ api.Use(ssotAuth.AuthMiddleware())
     // ... more routes
 }
 ```
+
+## Konfigurasi yang dianjurkan
+
+Mode remote memvalidasi token ke SSOT (token yang dicabut langsung ditolak), memeriksa `aud`, dan men-cache hasilnya:
+
+```go
+ssotAuth := ssotauth.New(ssotauth.Config{
+    BaseURL:            "https://be-sdm.uin-suska.ac.id",
+    SecretKey:          "your-secret-key",
+    AppID:              "YOUR-APP-ID",
+    Timeout:            30 * time.Second,
+    VerifyMode:         ssotauth.VerifyRemote,
+    ValidateCacheTTL:   time.Minute,       // bawaan 60s di mode remote; 0 = bawaan, negatif = matikan cache
+    PermissionCacheTTL: 5 * time.Minute,   // bawaan 0 = cache izin mati
+    AllowedAudiences:   []string{"YOUR-APP-ID"},
+})
+```
+
+Field tambahan: `JWKSURL` (bawaan `BaseURL + "/.well-known/jwks.json"`, untuk token EdDSA) dan `HTTPClient`.
+
+Kode galat baru: `AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (4xx non-401 dari SSOT), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
+
+Konteks delegasi: `ssotauth.GetIsDelegated(c)` dan `ssotauth.GetDelegatedBy(c)`.
+
+Catatan: `ssotAuth.ValidateToken()` (programatik) hanya memverifikasi lokal, bahkan pada `VerifyRemote`; validasi remote hanya dijalankan oleh `AuthMiddleware()`.
 
 ## Authentication
 

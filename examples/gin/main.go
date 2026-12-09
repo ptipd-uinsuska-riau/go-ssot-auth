@@ -15,6 +15,12 @@ func main() {
 		SecretKey: "your-secret-key-here",
 		AppID:     "YOUR-APP-ID",
 		Timeout:   30 * time.Second,
+
+		// Konfigurasi yang dianjurkan (v1.2.0)
+		VerifyMode:         ssotauth.VerifyRemote,
+		ValidateCacheTTL:   time.Minute,
+		PermissionCacheTTL: 5 * time.Minute,
+		AllowedAudiences:   []string{"YOUR-APP-ID"},
 	}
 
 	ssotAuth := ssotauth.New(ssotConfig)

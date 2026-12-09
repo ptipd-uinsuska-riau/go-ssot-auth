@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-09
+
+### Ditambah
+- `VerifyMode` (`VerifyLocal` bawaan, `VerifyRemote`): mode remote memvalidasi token ke SSOT `GET /v1/auth/validate-token` (token yang dicabut ditolak) dengan cache hasil validasi.
+- `AllowedAudiences`: klaim `aud` token harus cocok (galat `AUTH_TOKEN_AUDIENCE`).
+- Verifikasi EdDSA (Ed25519) lewat JWKS (`JWKSURL`, bawaan `BaseURL + /.well-known/jwks.json`); HS256 tetap didukung. Paket `jwt`: `NewJWKS`, `WithKeySource`, `WithAllowedAudiences`, `ErrKeySourceUnavailable`.
+- `ValidateCacheTTL` (bawaan 60 dtk pada mode remote; 0 = bawaan, negatif = matikan cache) dan `PermissionCacheTTL` (bawaan 0 = mati) untuk cache izin/peran.
+- `HTTPClient` opsional pada `Config`.
+- Konteks delegasi: `GetIsDelegated`, `GetDelegatedBy`.
+- Paket `ssot`: `ValidateToken`, `CheckPermissionContext`, `CheckRoleContext`, galat `ErrTokenRevoked`, `ErrEnvelope`, `ErrUnavailable`, `ErrRejected`.
+- Kode galat baru: `AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` untuk 4xx non-401 dari SSOT, `AUTH_SSOT_UNAVAILABLE` (503; juga bila JWKS tak terjangkau dan belum ada kunci tersimpan).
+
+### Diubah
+- Galat cek izin/peran sekarang 503 `PERMISSION_CHECK_FAILED` tanpa `details.error` (sebelumnya 500; `RequireRole` sebelumnya `ROLE_CHECK_FAILED`).
+- Token `token_type="refresh"` ditolak (`AUTH_TOKEN_WRONG_TYPE`). Token tanpa klaim `token_type` tetap diterima.
+- Klien yang membatalkan request saat pengecekan berlangsung menghasilkan 499 tanpa body.
+- `SSOTAuth.ValidateToken()` (programatik) tetap hanya memverifikasi lokal, juga pada `VerifyRemote`.
+
+### Catatan migrasi
+- Konfigurasi v1.1.0 (`BaseURL`, `SecretKey`, `AppID`, `Timeout`) berperilaku sama, kecuali token refresh ditolak dan kode galat izin berubah (lihat Diubah).
+- Untuk menyalakan mode remote yang dianjurkan (lihat `PANDUAN_SSOT_INTEGRASI.md`): set `VerifyMode: ssotauth.VerifyRemote`, `ValidateCacheTTL: time.Minute`, `PermissionCacheTTL: 5*time.Minute`, `AllowedAudiences: []string{"YOUR-APP-ID"}`. Klien yang mencocokkan `ROLE_CHECK_FAILED` atau status 500 perlu menyesuaikan.
+
 ## [1.0.0] - 2025-12-03
 
 ### Added
