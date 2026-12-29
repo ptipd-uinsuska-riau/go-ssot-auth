@@ -16,6 +16,9 @@ var (
 	ErrTokenRevoked = errors.New("ssot: token revoked or expired")
 	// ErrEnvelope: SSOT menjawab HTTP 200 tetapi amplop berstatus != 1.
 	ErrEnvelope = errors.New("ssot: response envelope status is not 1")
+	// ErrEnvelopeUnauthorized: ErrEnvelope yang amplopnya membawa rc 401, yaitu penolakan token
+	// di dalam HTTP 200. Selalu disertai ErrEnvelope.
+	ErrEnvelopeUnauthorized = errors.New("ssot: response envelope rc is 401")
 	// ErrUnavailable: galat jaringan, timeout, HTTP 5xx, atau 404/405/408/429 pada validate-token.
 	ErrUnavailable = errors.New("ssot: service unavailable")
 	// ErrRejected: SSOT menjawab 4xx selain 401/404/405/408/429 pada validate-token (token/permintaan ditolak).
@@ -87,6 +90,14 @@ func nonOKError(code int, body []byte) error {
 	return fmt.Errorf("SSOT returned status %d", code)
 }
 
+// envelopeError builds the error for an HTTP 200 whose envelope status is not 1.
+func envelopeError(rc int) error {
+	if rc == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %w", ErrEnvelope, ErrEnvelopeUnauthorized)
+	}
+	return ErrEnvelope
+}
+
 // ValidateToken validates a token against SSOT (GET /v1/auth/validate-token).
 func (c *Client) ValidateToken(ctx context.Context, token string) (*ValidateTokenResult, error) {
 	code, body, err := c.do(ctx, http.MethodGet, "/v1/auth/validate-token", nil, token)
@@ -109,7 +120,7 @@ func (c *Client) ValidateToken(ctx context.Context, token string) (*ValidateToke
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 	if res.Status != 1 {
-		return nil, ErrEnvelope
+		return nil, envelopeError(res.RC)
 	}
 	return &res, nil
 }

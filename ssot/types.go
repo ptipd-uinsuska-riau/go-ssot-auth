@@ -68,4 +68,5 @@ type ValidateTokenResult struct {
 	UnitID    string `json:"unit_id"`
 	TokenType string `json:"token_type"`
 	Status    int    `json:"status"`
+	RC        int    `json:"rc"`
 }

@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -21,6 +22,7 @@ type Middleware struct {
 	ssotClient *ssot.Client
 	ttl        time.Duration
 	cache      *ttlcache.Cache[string, bool]
+	roles      *ttlcache.Cache[string, []string]
 }
 
 // NewMiddleware creates a new permission middleware without caching.
@@ -35,6 +37,7 @@ func NewMiddlewareWithCache(ssotClient *ssot.Client, ttl time.Duration) *Middlew
 	m := &Middleware{ssotClient: ssotClient, ttl: ttl}
 	if ttl > 0 {
 		m.cache = ttlcache.New[string, bool](cacheMaxEntries)
+		m.roles = ttlcache.New[string, []string](cacheMaxEntries)
 	}
 	return m
 }
@@ -68,7 +71,7 @@ func identity(c *gin.Context) (userID, sessionID, token string, ok bool) {
 
 // check answers a permission (isRole=false) or role check, using the cache
 // when enabled. The cache key never contains the token.
-func (m *Middleware) check(c *gin.Context, userID, sessionID, name, token string, isRole bool) (bool, error) {
+func (m *Middleware) check(ctx context.Context, userID, sessionID, name, token string, isRole bool) (bool, error) {
 	prefix := "|perm:"
 	if isRole {
 		prefix = "|role:"
@@ -84,9 +87,9 @@ func (m *Middleware) check(c *gin.Context, userID, sessionID, name, token string
 		err     error
 	)
 	if isRole {
-		allowed, err = m.ssotClient.CheckRoleContext(c.Request.Context(), userID, sessionID, name, token)
+		allowed, err = m.ssotClient.CheckRoleContext(ctx, userID, sessionID, name, token)
 	} else {
-		allowed, err = m.ssotClient.CheckPermissionContext(c.Request.Context(), userID, sessionID, name, token)
+		allowed, err = m.ssotClient.CheckPermissionContext(ctx, userID, sessionID, name, token)
 	}
 	if err != nil {
 		return false, err
@@ -130,7 +133,7 @@ func (m *Middleware) RequirePermission(permission string) gin.HandlerFunc {
 			return
 		}
 
-		hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
+		hasPermission, err := m.check(c.Request.Context(), userID, sessionID, permission, token, false)
 		if err != nil {
 			abortCheckFailed(c, err)
 			return
@@ -165,7 +168,7 @@ func (m *Middleware) RequireAnyPermission(permissions ...string) gin.HandlerFunc
 		failures := 0
 		var lastErr error
 		for _, permission := range permissions {
-			hasPermission, err := m.check(c, userID, sessionID, permission, token, false)
+			hasPermission, err := m.check(c.Request.Context(), userID, sessionID, permission, token, false)
 			if err != nil {
 				if c.Request.Context().Err() != nil {
 					break
@@ -209,7 +212,7 @@ func (m *Middleware) RequireRole(role string) gin.HandlerFunc {
 			return
 		}
 
-		hasRole, err := m.check(c, userID, sessionID, role, token, true)
+		hasRole, err := m.check(c.Request.Context(), userID, sessionID, role, token, true)
 		if err != nil {
 			abortCheckFailed(c, err)
 			return

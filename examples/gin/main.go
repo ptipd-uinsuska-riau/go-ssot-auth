@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -11,18 +12,20 @@ import (
 func main() {
 	// Initialize SSOT Auth
 	ssotConfig := ssotauth.Config{
-		BaseURL:   "https://be-sdm.uin-suska.ac.id",
-		SecretKey: "your-secret-key-here",
-		AppID:     "YOUR-APP-ID",
-		Timeout:   30 * time.Second,
+		BaseURL: "https://be-sdm.uin-suska.ac.id",
+		AppID:   "YOUR-APP-ID",
+		Timeout: 5 * time.Second,
 
-		// Konfigurasi yang dianjurkan (v1.2.0)
-		VerifyMode:         ssotauth.VerifyRemote,
+		// Dianjurkan (v1.3.0): SDM yang menilai token, tanpa SecretKey
+		VerifyMode:         ssotauth.VerifySDM,
 		ValidateCacheTTL:   time.Minute,
 		PermissionCacheTTL: 5 * time.Minute,
 		AllowedAudiences:   []string{"YOUR-APP-ID"},
 	}
 
+	if err := ssotConfig.Validate(); err != nil {
+		log.Fatal(err)
+	}
 	ssotAuth := ssotauth.New(ssotConfig)
 
 	// Setup Gin router
@@ -50,17 +53,17 @@ func main() {
 		api.GET("/profile", getProfileHandler)
 
 		// Endpoint with permission check
-		api.GET("/users", ssotAuth.RequirePermission("user-read"), getUsersHandler)
+		api.GET("/users", ssotAuth.RequirePermission("app.user.read"), getUsersHandler)
 
 		// Endpoint with multiple permissions (user needs ANY of these)
-		api.POST("/users", ssotAuth.RequireAnyPermission("user-create", "admin-full"), createUserHandler)
+		api.POST("/users", ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"), createUserHandler)
 
-		// Endpoint with role check
-		api.DELETE("/users/:id", ssotAuth.RequireRole("admin"), deleteUserHandler)
+		// Endpoint requiring all listed permissions
+		api.DELETE("/users/:id", ssotAuth.RequireAllPermissions("app.user.read", "app.user.delete"), deleteUserHandler)
 
 		// Admin routes
 		admin := api.Group("/admin")
-		admin.Use(ssotAuth.RequireRole("admin")) // All admin routes require admin role
+		admin.Use(ssotAuth.RequirePermission("app.admin.full")) // All admin routes require this permission
 		{
 			admin.GET("/dashboard", getAdminDashboardHandler)
 			admin.GET("/settings", getAdminSettingsHandler)
@@ -75,7 +78,6 @@ func main() {
 func getProfileHandler(c *gin.Context) {
 	// Get user info from context (set by auth middleware)
 	userID, _ := ssotauth.GetUserID(c)
-	userNIP, _ := ssotauth.GetUserNIP(c)
 	userEmail, _ := ssotauth.GetUserEmail(c)
 	unitID, _ := ssotauth.GetUserUnitID(c)
 	sessionID, _ := ssotauth.GetSessionID(c)
@@ -85,7 +87,6 @@ func getProfileHandler(c *gin.Context) {
 		"message": "Profile retrieved successfully",
 		"data": gin.H{
 			"user_id":    userID,
-			"user_nip":   userNIP,
 			"user_email": userEmail,
 			"unit_id":    unitID,
 			"session_id": sessionID,
@@ -123,7 +124,7 @@ func createUserHandler(c *gin.Context) {
 	})
 }
 
-// deleteUserHandler deletes a user (requires admin role)
+// deleteUserHandler deletes a user (requires a permission)
 func deleteUserHandler(c *gin.Context) {
 	userID, _ := ssotauth.GetUserID(c)
 	targetUserID := c.Param("id")
@@ -138,7 +139,7 @@ func deleteUserHandler(c *gin.Context) {
 	})
 }
 
-// getAdminDashboardHandler returns admin dashboard (requires admin role)
+// getAdminDashboardHandler returns admin dashboard (requires a permission)
 func getAdminDashboardHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":  1,
@@ -151,7 +152,7 @@ func getAdminDashboardHandler(c *gin.Context) {
 	})
 }
 
-// getAdminSettingsHandler returns admin settings (requires admin role)
+// getAdminSettingsHandler returns admin settings (requires a permission)
 func getAdminSettingsHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":  1,

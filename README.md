@@ -3,15 +3,17 @@
 Go library untuk authentication dan authorization menggunakan SSOT (Single Source of Truth) SDM-BE UIN Suska Riau.
 
 Library ini menyediakan middleware Gin yang mudah digunakan untuk:
-- ✅ **JWT verification** - Verifikasi signature JWT secara lokal tanpa memanggil SSOT (`VerifyLocal`, bawaan), atau ditambah validasi token ke SSOT dengan cache (`VerifyRemote`)
+- ✅ **JWT verification** - Token diperiksa SDM tanpa memegang kunci (`VerifySDM`, dianjurkan), secara lokal dengan kunci (`VerifyLocal`, nilai nol `Config`), atau keduanya (`VerifyRemote`)
 - ✅ **Permission checking** - Cek permission user via SSOT API
 - ✅ **Role checking** - Cek role user via SSOT API
+- ✅ **Unit scope** - Hierarki unit SDM dan cakupan data per pengguna
+- ✅ **Test helper** - Server SDM palsu untuk uji aplikasi (`ssottest`)
 - ✅ **Context helpers** - Helper functions untuk mengambil user info dari context
 
 ## 🚀 Features
 
-- **API-First Approach**: Verifikasi JWT signature secara lokal (mode `VerifyLocal`); hanya permission check yang memanggil SSOT. Mode `VerifyRemote` menambah validasi token ke SSOT (di-cache)
-- **Performance**: Mengurangi API calls ke SSOT dari 3 menjadi 1 per request (66% reduction)
+- **Tanpa kunci**: mode `VerifySDM` menyerahkan penilaian token ke SDM, dengan hasil di-cache
+- **Hemat panggilan**: hasil validasi token dan cek izin di-cache dengan TTL yang bisa diatur
 - **Easy to Use**: Simple API dengan Gin middleware
 - **Type Safe**: Fully typed dengan Go structs
 - **Production Ready**: Sudah digunakan di production
@@ -36,12 +38,17 @@ import (
 func main() {
     // Initialize SSOT Auth
     ssotConfig := ssotauth.Config{
-        BaseURL:   "https://be-sdm.uin-suska.ac.id",
-        SecretKey: "your-secret-key",
-        AppID:     "YOUR-APP-ID",
-        Timeout:   30 * time.Second,
+        BaseURL:            "https://be-sdm.uin-suska.ac.id",
+        AppID:              "YOUR-APP-ID",
+        VerifyMode:         ssotauth.VerifySDM, // tanpa SecretKey
+        AllowedAudiences:   []string{"YOUR-APP-ID"},
+        PermissionCacheTTL: 5 * time.Minute,
+        Timeout:            5 * time.Second,
     }
-    
+    if err := ssotConfig.Validate(); err != nil {
+        panic(err)
+    }
+
     ssotAuth := ssotauth.New(ssotConfig)
     
     // Setup Gin router
@@ -61,19 +68,21 @@ func main() {
         
         // With permission check
         api.GET("/users", 
-            ssotAuth.RequirePermission("user-read"),
+            ssotAuth.RequirePermission("app.user.read"),
             getUsersHandler,
         )
         
         // With multiple permissions (any of)
         api.POST("/users",
-            ssotAuth.RequireAnyPermission("user-create", "admin-full"),
+            ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"),
             createUserHandler,
         )
         
-        // With role check
+        // Permission chosen by HTTP method
         api.DELETE("/users/:id",
-            ssotAuth.RequireRole("admin"),
+            ssotAuth.RequirePermissionByMethod(ssotauth.PermissionByMethod{
+                Read: "app.user.read", Update: "app.user.update", Delete: "app.user.delete",
+            }),
             deleteUserHandler,
         )
     }
@@ -84,12 +93,10 @@ func main() {
 func getProfileHandler(c *gin.Context) {
     // Get user info from context
     userID, _ := ssotauth.GetUserID(c)
-    userNIP, _ := ssotauth.GetUserNIP(c)
     userEmail, _ := ssotauth.GetUserEmail(c)
-    
+
     c.JSON(200, gin.H{
         "user_id": userID,
-        "user_nip": userNIP,
         "user_email": userEmail,
     })
 }
@@ -107,32 +114,83 @@ func deleteUserHandler(c *gin.Context) {
 }
 ```
 
-## Konfigurasi yang dianjurkan
+## Mode verifikasi: pilih yang mana
 
-Mode remote memvalidasi token ke SSOT (token yang dicabut ditolak paling lambat `ValidateCacheTTL` setelah pencabutan, bawaan 60 detik; nilai negatif mematikan cache sehingga pencabutan langsung berlaku), memeriksa `aud`, dan men-cache hasilnya:
+| Mode | Siapa yang menilai token | Butuh `SecretKey` | Pencabutan sesi terlihat | Pakai untuk |
+|---|---|---|---|---|
+| **`VerifySDM`** (v1.3, **dianjurkan**) | SDM, lewat `GET /v1/auth/validate-token` + cache | Tidak (diabaikan) | Ya, paling lambat `ValidateCacheTTL` | **Semua aplikasi baru**, dan aplikasi yang tidak boleh atau tidak perlu memegang kunci SDM |
+| `VerifyRemote` (v1.2) | Kunci lokal/JWKS, **lalu** SDM | Opsional; bila diisi wajib kunci asli | Ya, paling lambat `ValidateCacheTTL` | Aplikasi yang sudah memakainya; tanda tangan diperiksa dua kali |
+| `VerifyLocal` (v1.1, nilai nol) | Kunci lokal, atau JWKS bila `JWKSURL` diisi | Ya untuk HS256 | **Tidak** (token tetap sah sampai `exp`) | Aplikasi lama, atau yang harus tetap berjalan saat SDM mati |
+
+Selama sebuah aplikasi belum dialihkan ke EdDSA, SDM menandatangani tokennya dengan HS256. Pada mode yang memakai kunci lokal, `SecretKey` yang salah (misalnya diisi nilai acak) menolak **semua** token dengan 401 `AUTH_TOKEN_INVALID_SIGNATURE`. `VerifySDM` tidak punya masalah ini, dan tidak perlu diubah saat aplikasinya beralih ke EdDSA.
+
+### `VerifySDM`
 
 ```go
-ssotAuth := ssotauth.New(ssotauth.Config{
+cfg := ssotauth.Config{
     BaseURL:            "https://be-sdm.uin-suska.ac.id",
-    SecretKey:          "your-secret-key",
     AppID:              "YOUR-APP-ID",
-    Timeout:            30 * time.Second,
-    VerifyMode:         ssotauth.VerifyRemote,
-    ValidateCacheTTL:   time.Minute,       // bawaan 60s di mode remote; 0 = bawaan, negatif = matikan cache
-    PermissionCacheTTL: 5 * time.Minute,   // bawaan 0 = cache izin mati
-    AllowedAudiences:   []string{"YOUR-APP-ID"},
-})
+    VerifyMode:         ssotauth.VerifySDM,
+    AllowedAudiences:   []string{"YOUR-APP-ID"}, // wajib menurut Validate; tanpa ini token aplikasi lain ikut diterima
+    ValidateCacheTTL:   time.Minute,             // 0 = bawaan 60 detik, negatif = tanpa cache
+    PermissionCacheTTL: 5 * time.Minute,         // 0 = tanpa cache
+    Timeout:            5 * time.Second,         // bawaan 30 detik terlalu lama untuk tiap request
+}
+if err := cfg.Validate(); err != nil { // AppID/BaseURL kosong, http di luar loopback, dst.
+    log.Fatal(err)
+}
+ssotAuth := ssotauth.New(cfg)
 ```
 
-Field tambahan: `JWKSURL` (token EdDSA diterima hanya bila `JWKSURL` diisi eksplisit atau `VerifyMode == VerifyRemote`; pada mode remote bawaannya `BaseURL + "/.well-known/jwks.json"`) dan `HTTPClient`.
+| Jawaban SDM | Jawaban middleware |
+|---|---|
+| Token disahkan | Lanjut; klaim baru dibaca di titik ini, lalu `aud`, `exp`, dan `token_type` diperiksa |
+| 401 (HTTP, atau `rc` 401 di amplop) | 401 `AUTH_TOKEN_REVOKED` |
+| Tak terjangkau, timeout, 5xx, 4xx lain, badan tak terbaca | 503 `AUTH_SSOT_UNAVAILABLE`. Gagal-tertutup: tidak pernah diloloskan, tetapi juga bukan alasan mengeluarkan pengguna |
 
-Rekomendasi mode remote: gunakan `Timeout` lebih pendek (mis. 5 detik) atau `HTTPClient` khusus untuk validasi, agar SSOT yang lambat tidak menahan request terlalu lama.
+Pengecualian dari sisi SDM: bila database SDM terganggu saat memeriksa sesi, SDM sendiri menjawab 401, dan pustaka tidak bisa membedakannya dari pencabutan.
 
-Kode galat baru: `AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (4xx non-401 dari SSOT), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
+Cache hanya menyimpan token yang disahkan, dengan kunci sidik SHA-256 (token mentah tidak disimpan), dan tidak pernah lebih lama dari `exp`. Akibatnya, saat SDM mati, token yang baru saja disahkan tetap diterima paling lama `ValidateCacheTTL`.
+
+Keaslian token bergantung pada jawaban SDM, jadi `BaseURL` wajib `https` di luar uji lokal. `New` tidak mengembalikan galat; panggil `Config.Validate()` saat boot.
+
+### `VerifyRemote`
+
+Perilakunya sama seperti v1.2. `JWKSURL` bawaannya `BaseURL + "/.well-known/jwks.json"`. Kosongkan `SecretKey` atau isi dengan kunci asli SDM. Berbeda dari `VerifySDM`, 4xx selain 401/404/405/408/429 dari SDM dijawab 401 `AUTH_TOKEN_INVALID`.
+
+### Nama izin
+
+SDM memeriksa izin menurut namanya saja dan mengabaikan `app_id`. Beri nama izin berawalan aplikasi (misalnya `dashboard.laporan.baca`) supaya izin dari aplikasi lain tidak berlaku di aplikasi Anda.
+
+### Kode galat
+
+`AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (juga untuk 4xx non-401 dari SSOT pada `VerifyRemote`), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
 
 Konteks delegasi: `ssotauth.GetIsDelegated(c)` dan `ssotauth.GetDelegatedBy(c)`.
 
-Catatan: `ssotAuth.ValidateToken()` (programatik) hanya memverifikasi lokal, bahkan pada `VerifyRemote`; validasi remote hanya dijalankan oleh `AuthMiddleware()`.
+Di luar rantai Gin (misalnya WebSocket), pakai `ssotAuth.VerifyToken(ctx, token)`: pemeriksaannya sama dengan `AuthMiddleware()` pada semua mode. `ValidateToken()` yang lama hanya memverifikasi lokal pada `VerifyLocal` dan `VerifyRemote`.
+
+## Cakupan unit
+
+```go
+units := unit.New(cfg.BaseURL, unit.Options{}) // snapshot 30 menit, dimuat saat pertama dipakai
+
+api.Use(ssotAuth.AuthMiddleware())
+api.Use(ssotAuth.InjectUnitScope(units, "app.laporan.semua-unit")) // pemegang izin ini melihat semua unit
+
+func daftar(c *gin.Context) {
+    scope, _ := ssotauth.GetUnitScope(c) // repository: unit.ScopeFromContext(ctx)
+    if !scope.All {
+        // WHERE unit_id IN scope.UnitIDs; daftar kosong = tidak ada data
+    }
+}
+```
+
+- Cakupan = klaim `unit_id` beserta seluruh unit di bawahnya. Tanpa `unit_id`, cakupannya kosong.
+- Klaim `unit_struktural` tidak dipakai untuk wewenang.
+- Tanpa middleware, `GetUnitScope` mengembalikan `ok == false` dan cakupan yang tidak mengizinkan apa pun. Bila SDM tidak bisa ditanya, request dihentikan dengan 503.
+- Aturan yang dipasang di unit induk (misalnya fakultas) dan berlaku untuk prodi di bawahnya: `units.ExpandAncestors`. Lainnya: `ExpandDescendants`, `ByID`, `ByType`, `Invalidate`.
+- Snapshot lama tetap dipakai bila penyegaran gagal. Unit nonaktif tidak dikirim SDM, jadi rantai induk terputus di situ.
 
 ## 📚 Documentation
 
@@ -141,15 +199,15 @@ Catatan: `ssotAuth.ValidateToken()` (programatik) hanya memverifikasi lokal, bah
 ```go
 type Config struct {
     BaseURL   string        // SSOT base URL
-    SecretKey string        // JWT secret key
+    SecretKey string        // Kunci HS256 SDM; diabaikan VerifySDM, opsional di VerifyRemote
     AppID     string        // Application ID
     Timeout   time.Duration // HTTP timeout (default: 30s)
 
-    // Baru di v1.2.0 (semua opsional)
-    VerifyMode         VerifyMode    // VerifyLocal (bawaan) / VerifyRemote
+    // Semua opsional
+    VerifyMode         VerifyMode    // VerifyLocal (nilai nol) / VerifyRemote / VerifySDM (dianjurkan)
     AllowedAudiences   []string      // klaim aud yang diterima
-    JWKSURL            string        // bawaan BaseURL + /.well-known/jwks.json
-    ValidateCacheTTL   time.Duration // bawaan 60s di mode remote
+    JWKSURL            string        // VerifyRemote: bawaan BaseURL + /.well-known/jwks.json
+    ValidateCacheTTL   time.Duration // bawaan 60s di VerifyRemote dan VerifySDM
     PermissionCacheTTL time.Duration // bawaan 0 (mati)
     HTTPClient         *http.Client
 }
@@ -158,7 +216,7 @@ type Config struct {
 ### Middleware
 
 #### AuthMiddleware()
-Validates JWT token locally (and against SSOT when `VerifyMode: VerifyRemote`) and sets user info in context.
+Validates the JWT according to `VerifyMode` and sets user info in context.
 
 ```go
 api.Use(ssotAuth.AuthMiddleware())
@@ -168,7 +226,7 @@ api.Use(ssotAuth.AuthMiddleware())
 Checks if user has the required permission.
 
 ```go
-api.GET("/users", ssotAuth.RequirePermission("user-read"), handler)
+api.GET("/users", ssotAuth.RequirePermission("app.user.read"), handler)
 ```
 
 #### RequireAnyPermission(permissions ...string)
@@ -176,17 +234,28 @@ Checks if user has any of the required permissions.
 
 ```go
 api.POST("/users", 
-    ssotAuth.RequireAnyPermission("user-create", "admin-full"),
+    ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"),
     handler,
 )
 ```
 
-#### RequireRole(role string)
-Checks if user has the required role.
+#### RequireAllPermissions(permissions ...string)
+Requires every listed permission. An empty list is denied.
+
+#### RequirePermissionByMethod(PermissionByMethod)
+Picks the permission from the HTTP method. A method without a permission is denied.
 
 ```go
-api.DELETE("/users/:id", ssotAuth.RequireRole("admin"), handler)
+api.Use(ssotAuth.RequirePermissionByMethod(ssotauth.PermissionByMethod{
+    Read: "app.user.read", Create: "app.user.create", Update: "app.user.update", Delete: "app.user.delete",
+}))
 ```
+
+#### InjectUnitScope(hierarchy, allPermissions ...string)
+See [Cakupan unit](#cakupan-unit).
+
+#### RequireRole(role string)
+> ⚠️ **Jangan dipakai.** `RequireRole` dan `CheckRole` membaca `has_role`, sedangkan SDM hanya mengirim daftar `roles`, jadi keduanya selalu menolak. Perilakunya dibiarkan demi kompatibilitas. Pakai izin; bila memang butuh nama peran, pakai `GetUserRoles`.
 
 ### Helper Functions
 
@@ -194,7 +263,7 @@ Get user info from context:
 
 ```go
 userID, exists := ssotauth.GetUserID(c)       // User UUID
-userNIP, exists := ssotauth.GetUserNIP(c)     // User NIP
+userNIP, exists := ssotauth.GetUserNIP(c)     // Klaim "id" (nama historis; BUKAN NIP, lihat GetUserProfile)
 userEmail, exists := ssotauth.GetUserEmail(c) // User email
 unitID, exists := ssotauth.GetUserUnitID(c)   // Unit ID
 sessionID, exists := ssotauth.GetSessionID(c) // Session ID
@@ -212,17 +281,19 @@ sessionID := ssotauth.MustGetSessionID(c)
 
 ### Programmatic Checking
 
-Check permission/role outside of middleware:
+Inside a handler (identity and token from the context, uses the permission cache):
 
 ```go
-hasPermission, err := ssotAuth.CheckPermission(userID, sessionID, "user-read")
-hasRole, err := ssotAuth.CheckRole(userID, sessionID, "admin")
+allowed, err := ssotAuth.HasPermission(c, "app.user.read") // galat = perlakukan sebagai tolak
 ```
 
-Validate token manually:
+Elsewhere, pass the caller's token; without it SDM answers 401:
 
 ```go
-claims, err := ssotAuth.ValidateToken(tokenString)
+allowed, err := ssotAuth.CheckPermissionContext(ctx, userID, sessionID, "app.user.read", token)
+roles, err := ssotAuth.GetUserRoles(ctx, token)     // peran yang punya izin di aplikasi ini
+profile, err := ssotAuth.GetUserProfile(ctx, token) // NIP, nama, unit; tidak di-cache
+claims, err := ssotAuth.VerifyToken(ctx, token)
 ```
 
 ## 🔄 How It Works
@@ -233,7 +304,7 @@ claims, err := ssotAuth.ValidateToken(tokenString)
 Request → Auth Middleware
           ↓
           1. Extract JWT token from Authorization header
-          2. Verify JWT signature locally (<1ms)
+          2. VerifySDM: ask SDM (or the cache); VerifyLocal: verify the signature locally
           3. Extract user info from JWT claims
           4. Set user info in context
           ↓
@@ -252,7 +323,7 @@ Request → Auth Middleware
 - 3 API calls: validate-token + get-user-profile + check-permission
 - Total latency: ~600ms
 
-**After (Local JWT Mode):**
+**After (`VerifyLocal`; `VerifySDM` menambah satu panggilan validasi per token per `ValidateCacheTTL`):**
 - 1 API call: check-permission only
 - Total latency: ~200ms
 - **66% faster!**
@@ -262,6 +333,25 @@ Request → Auth Middleware
 See [examples/gin/main.go](examples/gin/main.go) for a complete example.
 
 ## 🧪 Testing
+
+Uji aplikasi Anda dengan SDM palsu dari paket `ssottest`. Perilakunya ditulis dari handler SDM: tanda tangan diperiksa, token yang dicabut atau tak dikenal dijawab 401, dan bentuk amplopnya sama.
+
+```go
+func TestLaporan(t *testing.T) {
+    sdm := ssottest.New(t)
+    ssotAuth := ssotauth.New(ssotauth.Config{
+        BaseURL: sdm.URL, AppID: "APP", VerifyMode: ssotauth.VerifySDM, ValidateCacheTTL: -1,
+    })
+    token := sdm.Login(ssottest.User{IDSDM: "sdm-1", UnitID: "10", Permissions: []string{"app.laporan.baca"}})
+
+    // ... panggil router dengan token itu: 200
+    sdm.Revoke(token)  // berikutnya: 401
+    sdm.SetStatus(503) // SDM mati: 503
+    // sdm.Forge(user): token bertanda tangan palsu; sdm.SetUnits(...): hierarki unit
+}
+```
+
+Menguji pustaka ini sendiri:
 
 ```bash
 # Run tests
