@@ -86,6 +86,12 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("ssotauth: VerifySDM needs AllowedAudiences (normally the AppID); "+
 			"without it tokens issued for other applications are accepted"))
 	}
+	for _, a := range c.AllowedAudiences {
+		if strings.TrimSpace(a) == "" {
+			errs = append(errs, errors.New("ssotauth: AllowedAudiences contains an empty value"))
+			break
+		}
+	}
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		errs = append(errs, errors.New("ssotauth: BaseURL must be an absolute http(s) URL"))

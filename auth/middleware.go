@@ -303,5 +303,16 @@ func cloneClaims(c *jwt.SSOTClaims) *jwt.SSOTClaims {
 	cp.UnitStruktural = slices.Clone(c.UnitStruktural)
 	cp.UnitTurunan = slices.Clone(c.UnitTurunan)
 	cp.Audience = slices.Clone(c.Audience)
+	cp.ExpiresAt = cloneDate(c.ExpiresAt)
+	cp.IssuedAt = cloneDate(c.IssuedAt)
+	cp.NotBefore = cloneDate(c.NotBefore)
+	return &cp
+}
+
+func cloneDate(d *gojwt.NumericDate) *gojwt.NumericDate {
+	if d == nil {
+		return nil
+	}
+	cp := *d
 	return &cp
 }

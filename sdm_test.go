@@ -201,7 +201,10 @@ func TestVerifyToken_ClaimsAreCopies(t *testing.T) {
 		if err != nil || c.UnitID != "10" || c.UnitStruktural[0] != "20" {
 			t.Fatalf("call %d: %+v %v", i, c, err)
 		}
-		c.UnitID, c.UnitStruktural[0] = "1", "1"
+		if !c.ExpiresAt.After(time.Now()) {
+			t.Fatalf("call %d: exp %v", i, c.ExpiresAt)
+		}
+		c.UnitID, c.UnitStruktural[0], c.ExpiresAt.Time = "1", "1", time.Unix(0, 0)
 	}
 }
 
@@ -368,6 +371,7 @@ func TestConfigValidate(t *testing.T) {
 		{"sdm http", ssotauth.Config{BaseURL: "http://sdm.contoh.test", AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, "https"},
 		{"remote http", ssotauth.Config{BaseURL: "http://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifyRemote}, "https"},
 		{"sdm without audience", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifySDM}, "AllowedAudiences"},
+		{"blank audience", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, AllowedAudiences: []string{" "}, VerifyMode: ssotauth.VerifySDM}, "empty value"},
 		{"no base", ssotauth.Config{AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, "BaseURL"},
 		{"no app", ssotauth.Config{BaseURL: "https://sdm.contoh.test", VerifyMode: ssotauth.VerifySDM}, "AppID"},
 		{"local without key", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app}, "SecretKey"},

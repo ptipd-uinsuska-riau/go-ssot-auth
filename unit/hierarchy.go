@@ -166,7 +166,8 @@ func (h *Hierarchy) ByType(ctx context.Context, unitType string) ([]Unit, error)
 	return out, nil
 }
 
-// Invalidate makes the next call fetch a new snapshot.
+// Invalidate makes the next call fetch a new snapshot. Concurrent callers may still get the old one
+// until that fetch is done.
 func (h *Hierarchy) Invalidate() {
 	h.mu.Lock()
 	h.nextTry = time.Time{}

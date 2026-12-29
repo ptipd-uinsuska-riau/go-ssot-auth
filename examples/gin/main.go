@@ -53,17 +53,17 @@ func main() {
 		api.GET("/profile", getProfileHandler)
 
 		// Endpoint with permission check
-		api.GET("/users", ssotAuth.RequirePermission("user-read"), getUsersHandler)
+		api.GET("/users", ssotAuth.RequirePermission("app.user.read"), getUsersHandler)
 
 		// Endpoint with multiple permissions (user needs ANY of these)
-		api.POST("/users", ssotAuth.RequireAnyPermission("user-create", "admin-full"), createUserHandler)
+		api.POST("/users", ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"), createUserHandler)
 
 		// Endpoint requiring all listed permissions
-		api.DELETE("/users/:id", ssotAuth.RequireAllPermissions("user-read", "user-delete"), deleteUserHandler)
+		api.DELETE("/users/:id", ssotAuth.RequireAllPermissions("app.user.read", "app.user.delete"), deleteUserHandler)
 
 		// Admin routes
 		admin := api.Group("/admin")
-		admin.Use(ssotAuth.RequirePermission("admin-full")) // All admin routes require this permission
+		admin.Use(ssotAuth.RequirePermission("app.admin.full")) // All admin routes require this permission
 		{
 			admin.GET("/dashboard", getAdminDashboardHandler)
 			admin.GET("/settings", getAdminSettingsHandler)

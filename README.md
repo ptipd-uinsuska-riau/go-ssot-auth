@@ -68,20 +68,20 @@ func main() {
         
         // With permission check
         api.GET("/users", 
-            ssotAuth.RequirePermission("user-read"),
+            ssotAuth.RequirePermission("app.user.read"),
             getUsersHandler,
         )
         
         // With multiple permissions (any of)
         api.POST("/users",
-            ssotAuth.RequireAnyPermission("user-create", "admin-full"),
+            ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"),
             createUserHandler,
         )
         
         // Permission chosen by HTTP method
         api.DELETE("/users/:id",
             ssotAuth.RequirePermissionByMethod(ssotauth.PermissionByMethod{
-                Read: "user-read", Update: "user-update", Delete: "user-delete",
+                Read: "app.user.read", Update: "app.user.update", Delete: "app.user.delete",
             }),
             deleteUserHandler,
         )
@@ -176,7 +176,7 @@ Di luar rantai Gin (misalnya WebSocket), pakai `ssotAuth.VerifyToken(ctx, token)
 units := unit.New(cfg.BaseURL, unit.Options{}) // snapshot 30 menit, dimuat saat pertama dipakai
 
 api.Use(ssotAuth.AuthMiddleware())
-api.Use(ssotAuth.InjectUnitScope(units, "laporan-semua-unit")) // pemegang izin ini melihat semua unit
+api.Use(ssotAuth.InjectUnitScope(units, "app.laporan.semua-unit")) // pemegang izin ini melihat semua unit
 
 func daftar(c *gin.Context) {
     scope, _ := ssotauth.GetUnitScope(c) // repository: unit.ScopeFromContext(ctx)
@@ -226,7 +226,7 @@ api.Use(ssotAuth.AuthMiddleware())
 Checks if user has the required permission.
 
 ```go
-api.GET("/users", ssotAuth.RequirePermission("user-read"), handler)
+api.GET("/users", ssotAuth.RequirePermission("app.user.read"), handler)
 ```
 
 #### RequireAnyPermission(permissions ...string)
@@ -234,7 +234,7 @@ Checks if user has any of the required permissions.
 
 ```go
 api.POST("/users", 
-    ssotAuth.RequireAnyPermission("user-create", "admin-full"),
+    ssotAuth.RequireAnyPermission("app.user.create", "app.admin.full"),
     handler,
 )
 ```
@@ -247,7 +247,7 @@ Picks the permission from the HTTP method. A method without a permission is deni
 
 ```go
 api.Use(ssotAuth.RequirePermissionByMethod(ssotauth.PermissionByMethod{
-    Read: "user-read", Create: "user-create", Update: "user-update", Delete: "user-delete",
+    Read: "app.user.read", Create: "app.user.create", Update: "app.user.update", Delete: "app.user.delete",
 }))
 ```
 
@@ -284,13 +284,13 @@ sessionID := ssotauth.MustGetSessionID(c)
 Inside a handler (identity and token from the context, uses the permission cache):
 
 ```go
-allowed, err := ssotAuth.HasPermission(c, "user-read") // galat = perlakukan sebagai tolak
+allowed, err := ssotAuth.HasPermission(c, "app.user.read") // galat = perlakukan sebagai tolak
 ```
 
 Elsewhere, pass the caller's token; without it SDM answers 401:
 
 ```go
-allowed, err := ssotAuth.CheckPermissionContext(ctx, userID, sessionID, "user-read", token)
+allowed, err := ssotAuth.CheckPermissionContext(ctx, userID, sessionID, "app.user.read", token)
 roles, err := ssotAuth.GetUserRoles(ctx, token)     // peran yang punya izin di aplikasi ini
 profile, err := ssotAuth.GetUserProfile(ctx, token) // NIP, nama, unit; tidak di-cache
 claims, err := ssotAuth.VerifyToken(ctx, token)
@@ -342,7 +342,7 @@ func TestLaporan(t *testing.T) {
     ssotAuth := ssotauth.New(ssotauth.Config{
         BaseURL: sdm.URL, AppID: "APP", VerifyMode: ssotauth.VerifySDM, ValidateCacheTTL: -1,
     })
-    token := sdm.Login(ssottest.User{IDSDM: "sdm-1", UnitID: "10", Permissions: []string{"laporan-baca"}})
+    token := sdm.Login(ssottest.User{IDSDM: "sdm-1", UnitID: "10", Permissions: []string{"app.laporan.baca"}})
 
     // ... panggil router dengan token itu: 200
     sdm.Revoke(token)  // berikutnya: 401
