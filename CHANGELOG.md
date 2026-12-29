@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-30
+
+Kompatibel ke belakang: `VerifyLocal` dan `VerifyRemote` tidak berubah, dan konsumen tidak perlu mengubah kode.
+
+### Ditambah
+- Mode `VerifySDM`: tanda tangan, kedaluwarsa, dan pencabutan token dinilai SDM lewat `GET /v1/auth/validate-token` (cache bersidik SHA-256, `ValidateCacheTTL`). `SecretKey` tidak dibutuhkan dan diabaikan, jadi kunci yang salah tidak lagi menolak semua token. Klaim dibaca hanya sesudah SDM mengesahkan token. Penolakan SDM (401) menjadi 401; semua jawaban lain menjadi 503 dan tidak pernah diloloskan. Dianjurkan untuk aplikasi baru.
+- `Config.Validate()`: memeriksa konfigurasi saat boot, termasuk `BaseURL` wajib `https` di luar loopback pada `VerifyRemote`/`VerifySDM`.
+- `VerifyToken(ctx, token)`: verifikasi penuh sesuai mode di luar rantai Gin.
+- `RequireAllPermissions`, `RequirePermissionByMethod`, `HasPermission(c, izin)`, dan `CheckPermissionContext` (dengan ctx dan cache izin).
+- `GetUserRoles` (`check-role-v2`, di-cache) dan `GetUserProfile` (NIP dan nama; token tidak memuat NIP).
+- Paket `unit`: hierarki unit SDM ber-cache dan `Scope`; middleware `InjectUnitScope` serta `GetUnitScope`.
+- Paket `ssottest`: server SDM palsu untuk uji aplikasi.
+- Paket `ssot`: `GetUserRoles`, `GetUserProfile`, `ErrEnvelopeUnauthorized` (selalu menyertai `ErrEnvelope`), `ValidateTokenResult.RC`.
+
+### Diketahui
+- `RequireRole`/`CheckRole` selalu menolak karena SDM tidak mengirim `has_role`. Sengaja tidak diubah pada rilis ini: memperbaikinya akan membuka akses di konsumen yang sudah memasangnya.
+
 ## [1.2.0] - 2026-12-09
 
 ### Ditambah

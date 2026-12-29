@@ -1,5 +1,7 @@
 # 📖 Usage Guide
 
+> **v1.3.0:** aplikasi baru memakai mode `VerifySDM` tanpa `SecretKey`. Panduan mode, cakupan unit, dan alat uji ada di [README.md](README.md). Contoh `SecretKey` dan `RequireRole` di bawah ini berlaku untuk mode lama.
+
 ## Table of Contents
 
 - [Installation](#installation)
