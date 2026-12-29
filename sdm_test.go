@@ -191,6 +191,20 @@ func TestVerifySDM_Cache(t *testing.T) {
 	}
 }
 
+// Claims come from a shared cache; changing them must not leak into the next request.
+func TestVerifyToken_ClaimsAreCopies(t *testing.T) {
+	sdm := ssottest.New(t)
+	s := sdmAuth(sdm.URL, nil)
+	token := sdm.Login(user(func(u *ssottest.User) { u.UnitStruktural = []string{"20"} }))
+	for i := range 3 {
+		c, err := s.VerifyToken(context.Background(), token)
+		if err != nil || c.UnitID != "10" || c.UnitStruktural[0] != "20" {
+			t.Fatalf("call %d: %+v %v", i, c, err)
+		}
+		c.UnitID, c.UnitStruktural[0] = "1", "1"
+	}
+}
+
 func TestVerifyToken_AllModes(t *testing.T) {
 	sdm := ssottest.New(t)
 	ctx := context.Background()
@@ -287,8 +301,9 @@ func TestRolesAndProfile(t *testing.T) {
 	if n := sdm.Calls("/permission/check-role-v2"); n != 1 {
 		t.Fatalf("calls=%d", n)
 	}
+	sdm.SetUnits(unit.Unit{ID: 10, Nama: "Unit Contoh"})
 	p, err := s.GetUserProfile(ctx, token)
-	if err != nil || p.NIP != "123" || p.Nama != "Contoh" || p.IDSDM != "sdm-1" {
+	if err != nil || p.UnitName != "Unit Contoh" || p.NIP != "123" || p.Nama != "Contoh" || p.IDSDM != "sdm-1" {
 		t.Fatal(p, err)
 	}
 	if _, err := s.GetUserProfile(ctx, sdm.Forge(user(nil))); !errors.Is(err, ssot.ErrTokenRevoked) {
@@ -348,11 +363,12 @@ func TestConfigValidate(t *testing.T) {
 		c    ssotauth.Config
 		want string // "" = valid
 	}{
-		{"sdm https", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifySDM}, ""},
-		{"sdm loopback", ssotauth.Config{BaseURL: "http://127.0.0.1:9000", AppID: app, VerifyMode: ssotauth.VerifySDM}, ""},
-		{"sdm http", ssotauth.Config{BaseURL: "http://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifySDM}, "https"},
+		{"sdm https", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, ""},
+		{"sdm loopback", ssotauth.Config{BaseURL: "http://127.0.0.1:9000", AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, ""},
+		{"sdm http", ssotauth.Config{BaseURL: "http://sdm.contoh.test", AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, "https"},
 		{"remote http", ssotauth.Config{BaseURL: "http://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifyRemote}, "https"},
-		{"no base", ssotauth.Config{AppID: app, VerifyMode: ssotauth.VerifySDM}, "BaseURL"},
+		{"sdm without audience", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, VerifyMode: ssotauth.VerifySDM}, "AllowedAudiences"},
+		{"no base", ssotauth.Config{AppID: app, AllowedAudiences: []string{app}, VerifyMode: ssotauth.VerifySDM}, "BaseURL"},
 		{"no app", ssotauth.Config{BaseURL: "https://sdm.contoh.test", VerifyMode: ssotauth.VerifySDM}, "AppID"},
 		{"local without key", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app}, "SecretKey"},
 		{"local with key", ssotauth.Config{BaseURL: "https://sdm.contoh.test", AppID: app, SecretKey: "k"}, ""},

@@ -56,8 +56,8 @@ type Options struct {
 	HTTPClient *http.Client
 }
 
-// Hierarchy is a cached snapshot of the unit tree, safe for concurrent use. When a refresh fails
-// the previous snapshot stays in use; only a Hierarchy that never loaded returns ErrUnavailable.
+// Hierarchy is a cached snapshot of the unit tree, safe for concurrent use. While a refresh runs, and
+// when it fails, the previous snapshot stays in use; only a Hierarchy that never loaded returns ErrUnavailable.
 //
 // SSOT leaves deactivated units out of the list, so a chain ends below a deactivated parent.
 type Hierarchy struct {
@@ -190,7 +190,16 @@ func (h *Hierarchy) load(ctx context.Context) (*snapshot, error) {
 	if s, err, done := h.current(); done {
 		return s, err
 	}
-	h.fetchMu.Lock()
+	if !h.fetchMu.TryLock() {
+		// Someone is already fetching: serve the old snapshot meanwhile, wait only if there is none.
+		h.mu.RLock()
+		old := h.snap
+		h.mu.RUnlock()
+		if old != nil {
+			return old, nil
+		}
+		h.fetchMu.Lock()
+	}
 	defer h.fetchMu.Unlock()
 	if s, err, done := h.current(); done {
 		return s, err

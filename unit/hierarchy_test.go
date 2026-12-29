@@ -134,6 +134,47 @@ func TestHierarchy_CancelledCaller(t *testing.T) {
 	}
 }
 
+// While one caller refreshes against a hanging SSOT, the others keep using the old snapshot.
+func TestHierarchy_ServesOldSnapshotDuringRefresh(t *testing.T) {
+	release, started := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 2 {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write([]byte(tree))
+	}))
+	defer srv.Close()
+	h := New(srv.URL, Options{})
+	ctx := context.Background()
+	if _, err := h.Ancestors(ctx, "11"); err != nil {
+		t.Fatal(err)
+	}
+	h.Invalidate()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = h.Ancestors(ctx, "11")
+	}()
+	<-started
+	got := make(chan int, 1)
+	go func() {
+		a, _ := h.Ancestors(ctx, "11")
+		got <- len(a)
+	}()
+	select {
+	case n := <-got:
+		if n != 3 {
+			t.Errorf("chain length %d", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("blocked by the running refresh")
+	}
+	close(release)
+	<-done
+}
+
 func TestHierarchy_ConcurrentFirstUse(t *testing.T) {
 	s := newStub(t)
 	h := New(s.URL, Options{})

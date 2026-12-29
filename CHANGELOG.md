@@ -11,7 +11,7 @@ Kompatibel ke belakang: `VerifyLocal` dan `VerifyRemote` tidak berubah, dan kons
 
 ### Ditambah
 - Mode `VerifySDM`: tanda tangan, kedaluwarsa, dan pencabutan token dinilai SDM lewat `GET /v1/auth/validate-token` (cache bersidik SHA-256, `ValidateCacheTTL`). `SecretKey` tidak dibutuhkan dan diabaikan, jadi kunci yang salah tidak lagi menolak semua token. Klaim dibaca hanya sesudah SDM mengesahkan token. Penolakan SDM (401) menjadi 401; semua jawaban lain menjadi 503 dan tidak pernah diloloskan. Dianjurkan untuk aplikasi baru.
-- `Config.Validate()`: memeriksa konfigurasi saat boot, termasuk `BaseURL` wajib `https` di luar loopback pada `VerifyRemote`/`VerifySDM`.
+- `Config.Validate()`: memeriksa konfigurasi saat boot, termasuk `BaseURL` wajib `https` di luar loopback pada `VerifyRemote`/`VerifySDM` dan `AllowedAudiences` wajib pada `VerifySDM`.
 - `VerifyToken(ctx, token)`: verifikasi penuh sesuai mode di luar rantai Gin.
 - `RequireAllPermissions`, `RequirePermissionByMethod`, `HasPermission(c, izin)`, dan `CheckPermissionContext` (dengan ctx dan cache izin).
 - `GetUserRoles` (`check-role-v2`, di-cache) dan `GetUserProfile` (NIP dan nama; token tidak memuat NIP).

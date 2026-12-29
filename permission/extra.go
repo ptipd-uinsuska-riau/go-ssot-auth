@@ -130,8 +130,7 @@ func (m *Middleware) Roles(ctx context.Context, token string) ([]string, error) 
 // everything when the user holds one of allPermissions, otherwise the user's own unit (claim
 // unit_id) and its descendants. A user without a unit gets an empty scope.
 //
-// The claim unit_struktural is deliberately ignored: SSOT no longer maintains its source, so access
-// derived from it could not be revoked. When a permission check or the unit tree fails, the request
+// Only unit_id counts; the claim unit_struktural is not a basis for access. When a permission check or the unit tree fails, the request
 // is aborted instead of continuing without a scope.
 func (m *Middleware) InjectUnitScope(h *unit.Hierarchy, allPermissions ...string) gin.HandlerFunc {
 	allPermissions = slices.Clone(allPermissions)

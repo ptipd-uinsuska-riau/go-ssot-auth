@@ -42,7 +42,9 @@ func (c *Client) GetUserRoles(ctx context.Context, token string) ([]string, erro
 	return data.Roles, nil
 }
 
-// GetUserProfile returns the profile of the token's owner.
+// GetUserProfile returns the profile of the token's owner. For an account without staff data SDM
+// answers with an invalid HTTP status (50), which cannot be told apart from an outage: the error is
+// ErrUnavailable, so do not retry it endlessly.
 func (c *Client) GetUserProfile(ctx context.Context, token string) (*UserProfile, error) {
 	var p UserProfile
 	if err := c.getData(ctx, "/permission/user/profile", token, &p); err != nil {

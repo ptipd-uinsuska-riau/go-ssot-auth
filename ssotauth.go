@@ -82,6 +82,10 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.AppID) == "" {
 		errs = append(errs, errors.New("ssotauth: AppID is required"))
 	}
+	if c.VerifyMode == VerifySDM && len(c.AllowedAudiences) == 0 {
+		errs = append(errs, errors.New("ssotauth: VerifySDM needs AllowedAudiences (normally the AppID); "+
+			"without it tokens issued for other applications are accepted"))
+	}
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		errs = append(errs, errors.New("ssotauth: BaseURL must be an absolute http(s) URL"))
@@ -228,6 +232,7 @@ func (s *SSOTAuth) GetUserRoles(ctx context.Context, token string) ([]string, er
 }
 
 // GetUserProfile returns the profile, including NIP, of the token's owner. Not cached.
+// See ssot.Client.GetUserProfile for how a missing profile shows up.
 func (s *SSOTAuth) GetUserProfile(ctx context.Context, token string) (*ssot.UserProfile, error) {
 	return s.ssotClient.GetUserProfile(ctx, token)
 }

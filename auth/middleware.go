@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -283,11 +284,24 @@ func (m *Middleware) cached(key string) (*jwt.SSOTClaims, bool) {
 	if m.cache == nil {
 		return nil, false
 	}
-	return m.cache.Get(key)
+	claims, hit := m.cache.Get(key)
+	if !hit {
+		return nil, false
+	}
+	return cloneClaims(claims), true
 }
 
 func (m *Middleware) store(key string, claims *jwt.SSOTClaims) {
 	if m.cache != nil {
-		m.cache.Set(key, claims, m.cacheTTL(claims))
+		m.cache.Set(key, cloneClaims(claims), m.cacheTTL(claims))
 	}
+}
+
+// cloneClaims keeps a handler that modifies its claims from changing those of other requests.
+func cloneClaims(c *jwt.SSOTClaims) *jwt.SSOTClaims {
+	cp := *c
+	cp.UnitStruktural = slices.Clone(c.UnitStruktural)
+	cp.UnitTurunan = slices.Clone(c.UnitTurunan)
+	cp.Audience = slices.Clone(c.Audience)
+	return &cp
 }

@@ -12,8 +12,8 @@ Library ini menyediakan middleware Gin yang mudah digunakan untuk:
 
 ## 🚀 Features
 
-- **API-First Approach**: Verifikasi JWT signature secara lokal (mode `VerifyLocal`); hanya permission check yang memanggil SSOT. Mode `VerifyRemote` menambah validasi token ke SSOT (di-cache)
-- **Performance**: Mengurangi API calls ke SSOT dari 3 menjadi 1 per request (66% reduction)
+- **Tanpa kunci**: mode `VerifySDM` menyerahkan penilaian token ke SDM, dengan hasil di-cache
+- **Hemat panggilan**: hasil validasi token dan cek izin di-cache dengan TTL yang bisa diatur
 - **Easy to Use**: Simple API dengan Gin middleware
 - **Type Safe**: Fully typed dengan Go structs
 - **Production Ready**: Sudah digunakan di production
@@ -131,7 +131,7 @@ cfg := ssotauth.Config{
     BaseURL:            "https://be-sdm.uin-suska.ac.id",
     AppID:              "YOUR-APP-ID",
     VerifyMode:         ssotauth.VerifySDM,
-    AllowedAudiences:   []string{"YOUR-APP-ID"}, // tanpa ini token aplikasi SDM lain ikut diterima
+    AllowedAudiences:   []string{"YOUR-APP-ID"}, // wajib menurut Validate; tanpa ini token aplikasi lain ikut diterima
     ValidateCacheTTL:   time.Minute,             // 0 = bawaan 60 detik, negatif = tanpa cache
     PermissionCacheTTL: 5 * time.Minute,         // 0 = tanpa cache
     Timeout:            5 * time.Second,         // bawaan 30 detik terlalu lama untuk tiap request
@@ -148,6 +148,8 @@ ssotAuth := ssotauth.New(cfg)
 | 401 (HTTP, atau `rc` 401 di amplop) | 401 `AUTH_TOKEN_REVOKED` |
 | Tak terjangkau, timeout, 5xx, 4xx lain, badan tak terbaca | 503 `AUTH_SSOT_UNAVAILABLE`. Gagal-tertutup: tidak pernah diloloskan, tetapi juga bukan alasan mengeluarkan pengguna |
 
+Pengecualian dari sisi SDM: bila database SDM terganggu saat memeriksa sesi, SDM sendiri menjawab 401, dan pustaka tidak bisa membedakannya dari pencabutan.
+
 Cache hanya menyimpan token yang disahkan, dengan kunci sidik SHA-256 (token mentah tidak disimpan), dan tidak pernah lebih lama dari `exp`. Akibatnya, saat SDM mati, token yang baru saja disahkan tetap diterima paling lama `ValidateCacheTTL`.
 
 Keaslian token bergantung pada jawaban SDM, jadi `BaseURL` wajib `https` di luar uji lokal. `New` tidak mengembalikan galat; panggil `Config.Validate()` saat boot.
@@ -156,9 +158,13 @@ Keaslian token bergantung pada jawaban SDM, jadi `BaseURL` wajib `https` di luar
 
 Perilakunya sama seperti v1.2. `JWKSURL` bawaannya `BaseURL + "/.well-known/jwks.json"`. Kosongkan `SecretKey` atau isi dengan kunci asli SDM. Berbeda dari `VerifySDM`, 4xx selain 401/404/405/408/429 dari SDM dijawab 401 `AUTH_TOKEN_INVALID`.
 
+### Nama izin
+
+SDM memeriksa izin menurut namanya saja dan mengabaikan `app_id`. Beri nama izin berawalan aplikasi (misalnya `dashboard.laporan.baca`) supaya izin dari aplikasi lain tidak berlaku di aplikasi Anda.
+
 ### Kode galat
 
-`AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (4xx non-401 dari SSOT), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
+`AUTH_TOKEN_WRONG_TYPE`, `AUTH_TOKEN_AUDIENCE`, `AUTH_TOKEN_REVOKED` (401), `AUTH_TOKEN_INVALID` (juga untuk 4xx non-401 dari SSOT pada `VerifyRemote`), `AUTH_SSOT_UNAVAILABLE` (503). Galat cek izin/peran adalah 503 `PERMISSION_CHECK_FAILED` tanpa `details.error`; request yang dibatalkan klien menghasilkan 499 tanpa body. Token refresh ditolak.
 
 Konteks delegasi: `ssotauth.GetIsDelegated(c)` dan `ssotauth.GetDelegatedBy(c)`.
 
@@ -181,7 +187,7 @@ func daftar(c *gin.Context) {
 ```
 
 - Cakupan = klaim `unit_id` beserta seluruh unit di bawahnya. Tanpa `unit_id`, cakupannya kosong.
-- Klaim `unit_struktural` sengaja tidak dipakai: sumbernya di SDM tidak lagi dirawat, sehingga wewenang dari klaim itu tidak bisa dicabut.
+- Klaim `unit_struktural` tidak dipakai untuk wewenang.
 - Tanpa middleware, `GetUnitScope` mengembalikan `ok == false` dan cakupan yang tidak mengizinkan apa pun. Bila SDM tidak bisa ditanya, request dihentikan dengan 503.
 - Aturan yang dipasang di unit induk (misalnya fakultas) dan berlaku untuk prodi di bawahnya: `units.ExpandAncestors`. Lainnya: `ExpandDescendants`, `ByID`, `ByType`, `Invalidate`.
 - Snapshot lama tetap dipakai bila penyegaran gagal. Unit nonaktif tidak dikirim SDM, jadi rantai induk terputus di situ.
@@ -317,7 +323,7 @@ Request → Auth Middleware
 - 3 API calls: validate-token + get-user-profile + check-permission
 - Total latency: ~600ms
 
-**After (Local JWT Mode):**
+**After (`VerifyLocal`; `VerifySDM` menambah satu panggilan validasi per token per `ValidateCacheTTL`):**
 - 1 API call: check-permission only
 - Total latency: ~200ms
 - **66% faster!**

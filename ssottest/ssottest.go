@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,12 @@ type User struct {
 	Email          string
 	Nama           string
 	NIP            string
+	NIDN           string
+	JenisSDM       string
+	StatusPegawai  string
+	StatusAktif    string
+	GelarDepan     string
+	GelarBelakang  string
 	UnitID         string
 	UnitStruktural []string
 	Permissions    []string
@@ -245,9 +252,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "/permission/check-role-v2":
 		replyRoles(w, r.URL.Query().Get("app_id"), u)
 	case "/permission/user/profile":
+		var own unit.Unit
+		for _, x := range s.units {
+			if strconv.Itoa(x.ID) == claims.UnitID {
+				own = x
+			}
+		}
 		succeed(w, map[string]any{
 			"user_id": claims.ID, "id_sdm": claims.IDSDM, "email": claims.Email,
-			"nama": u.Nama, "nip": u.NIP, "unit_id": claims.UnitID,
+			"nama": u.Nama, "nip": u.NIP, "nidn": u.NIDN, "jenis_sdm": u.JenisSDM,
+			"status_pegawai": u.StatusPegawai, "status_aktif": u.StatusAktif,
+			"gelar_depan": u.GelarDepan, "gelar_belakang": u.GelarBelakang,
+			"unit_id": claims.UnitID, "unit_name": own.Nama, "unit_code": own.Kode,
 		})
 	}
 }
