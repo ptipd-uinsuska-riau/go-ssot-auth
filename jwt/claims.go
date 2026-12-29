@@ -5,7 +5,7 @@ import "github.com/golang-jwt/jwt/v5"
 // SSOTClaims represents SSOT JWT claims format
 // This structure matches the JWT token issued by SSOT (SDM-BE)
 type SSOTClaims struct {
-	ID             string   `json:"id"`              // NIP (e.g., "199706252025051005")
+	ID             string   `json:"id"`              // SDM user ID; despite the historic name of GetUserNIP this is not the NIP
 	Email          string   `json:"email"`           // User email
 	UnitID         string   `json:"unit_id"`         // Unit ID
 	UnitStruktural []string `json:"unit_struktural"` // Structural unit IDs
@@ -24,8 +24,8 @@ func (c *SSOTClaims) GetUserID() string {
 	return c.IDSDM
 }
 
-// GetUserNIP returns the user NIP (ID)
-// This is the employee identification number
+// GetUserNIP returns the "id" claim. The name is historic: tokens issued by SDM do not carry the
+// NIP. Use ssotauth.SSOTAuth.GetUserProfile to obtain it.
 func (c *SSOTClaims) GetUserNIP() string {
 	return c.ID
 }

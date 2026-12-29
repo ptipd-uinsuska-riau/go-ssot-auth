@@ -1,7 +1,13 @@
 package ssotauth
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -9,6 +15,7 @@ import (
 	"github.com/ptipd-uinsuska-riau/go-ssot-auth/jwt"
 	"github.com/ptipd-uinsuska-riau/go-ssot-auth/permission"
 	"github.com/ptipd-uinsuska-riau/go-ssot-auth/ssot"
+	"github.com/ptipd-uinsuska-riau/go-ssot-auth/unit"
 )
 
 // Config holds the configuration for SSOT authentication
@@ -16,7 +23,9 @@ type Config struct {
 	// BaseURL is the base URL of SSOT API (e.g., "https://be-sdm.uin-suska.ac.id")
 	BaseURL string
 
-	// SecretKey is the JWT secret key used to verify token signatures
+	// SecretKey is the HS256 key SDM signs with. Required by VerifyLocal for HS256 tokens. With
+	// VerifyRemote leave it empty or set the real key: any other value refuses every HS256 token.
+	// VerifySDM ignores it.
 	SecretKey string
 
 	// AppID is the application ID registered in SSOT
@@ -30,6 +39,7 @@ type Config struct {
 	VerifyMode VerifyMode
 
 	// AllowedAudiences restricts accepted tokens to those whose aud overlaps this list (empty = any).
+	// Set it to the AppID, otherwise a token issued for another SDM application is accepted too.
 	AllowedAudiences []string
 
 	// JWKSURL is where EdDSA public keys are fetched from. EdDSA is accepted only
@@ -37,11 +47,12 @@ type Config struct {
 	// Default (VerifyRemote only): BaseURL + "/.well-known/jwks.json"
 	JWKSURL string
 
-	// ValidateCacheTTL is the max cache time of successful remote validations (VerifyRemote only).
+	// ValidateCacheTTL is the max cache time of successful remote validations (VerifyRemote and
+	// VerifySDM), capped by the token expiry. 0 = default, negative = no cache.
 	// Default: 60 seconds
 	ValidateCacheTTL time.Duration
 
-	// PermissionCacheTTL is the cache time for permission checks. Default: 0 (disabled)
+	// PermissionCacheTTL is the cache time for permission and role checks. Default: 0 (disabled)
 	PermissionCacheTTL time.Duration
 
 	// HTTPClient is used for SSOT and JWKS calls. Default: client with Timeout.
@@ -56,7 +67,46 @@ const (
 	VerifyLocal VerifyMode = iota
 	// VerifyRemote additionally validates tokens against SSOT validate-token (cached).
 	VerifyRemote
+	// VerifySDM leaves the whole verdict to SDM (GET /v1/auth/validate-token, cached): signature,
+	// expiry and revocation. No key is needed; SecretKey and JWKSURL are ignored, and it does not
+	// matter whether SDM signs with HS256 or EdDSA. Claims are read only after SDM approved the
+	// token. SDM saying no is 401; SDM not answering properly is 503, never a pass.
+	// Recommended for new applications.
+	VerifySDM
 )
+
+// Validate reports configuration mistakes that New cannot: New returns no error, and a wrong
+// setting only shows up as every request being refused. Call it at boot.
+func (c Config) Validate() error {
+	var errs []error
+	if strings.TrimSpace(c.AppID) == "" {
+		errs = append(errs, errors.New("ssotauth: AppID is required"))
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		errs = append(errs, errors.New("ssotauth: BaseURL must be an absolute http(s) URL"))
+		u = nil
+	}
+	switch c.VerifyMode {
+	case VerifyLocal:
+		if c.SecretKey == "" && c.JWKSURL == "" {
+			errs = append(errs, errors.New("ssotauth: VerifyLocal needs SecretKey or JWKSURL"))
+		}
+	case VerifyRemote, VerifySDM:
+		// The answer of SDM decides who gets in, so it must not be forgeable on the network.
+		if u != nil && u.Scheme != "https" && !isLoopback(u.Hostname()) {
+			errs = append(errs, errors.New("ssotauth: BaseURL must be https unless it is a loopback address"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("ssotauth: unknown VerifyMode %d", c.VerifyMode))
+	}
+	return errors.Join(errs...)
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
 
 // SSOTAuth is the main struct that provides authentication and authorization
 type SSOTAuth struct {
@@ -72,6 +122,12 @@ func New(config Config) *SSOTAuth {
 	// Set default timeout if not specified
 	if config.Timeout == 0 {
 		config.Timeout = 30 * time.Second
+	}
+
+	if config.VerifyMode == VerifySDM {
+		config.BaseURL = strings.TrimRight(config.BaseURL, "/")
+		config.SecretKey = ""
+		config.JWKSURL = ""
 	}
 
 	// Initialize services
@@ -93,8 +149,9 @@ func New(config Config) *SSOTAuth {
 	jwtService := jwt.NewService(config.SecretKey, jwtOpts...)
 	ssotClient := ssot.NewClientWithHTTP(config.BaseURL, config.AppID, config.HTTPClient)
 	mwOpts := auth.MiddlewareOptions{}
-	if config.VerifyMode == VerifyRemote {
+	if config.VerifyMode == VerifyRemote || config.VerifyMode == VerifySDM {
 		mwOpts.Remote = ssotClient
+		mwOpts.RemoteOnly = config.VerifyMode == VerifySDM
 		mwOpts.CacheTTL = config.ValidateCacheTTL
 	}
 	authMiddleware := auth.NewMiddlewareWithOptions(jwtService, mwOpts)
@@ -110,7 +167,7 @@ func New(config Config) *SSOTAuth {
 }
 
 // AuthMiddleware returns the authentication middleware
-// This middleware validates JWT token locally and sets user info in context
+// This middleware verifies the token according to VerifyMode and sets user info in context
 func (s *SSOTAuth) AuthMiddleware() gin.HandlerFunc {
 	return s.authMiddleware.Authenticate()
 }
@@ -128,6 +185,59 @@ func (s *SSOTAuth) RequireAnyPermission(permissions ...string) gin.HandlerFunc {
 // RequireRole returns a middleware that checks if user has the required role
 func (s *SSOTAuth) RequireRole(role string) gin.HandlerFunc {
 	return s.permMiddleware.RequireRole(role)
+}
+
+// RequireAllPermissions returns a middleware that requires every listed permission
+func (s *SSOTAuth) RequireAllPermissions(permissions ...string) gin.HandlerFunc {
+	return s.permMiddleware.RequireAllPermissions(permissions...)
+}
+
+// PermissionByMethod names the permission required per HTTP method
+type PermissionByMethod = permission.ByMethod
+
+// RequirePermissionByMethod returns a middleware that picks the permission from the HTTP method.
+// Methods without a permission are denied.
+func (s *SSOTAuth) RequirePermissionByMethod(p PermissionByMethod) gin.HandlerFunc {
+	return s.permMiddleware.RequirePermissionByMethod(p)
+}
+
+// InjectUnitScope returns a middleware that stores the user's unit scope: everything for holders of
+// one of allPermissions, otherwise the user's unit and its descendants. Read it with GetUnitScope,
+// or with unit.ScopeFromContext where only a context.Context is available.
+func (s *SSOTAuth) InjectUnitScope(h *unit.Hierarchy, allPermissions ...string) gin.HandlerFunc {
+	return s.permMiddleware.InjectUnitScope(h, allPermissions...)
+}
+
+// HasPermission checks a permission of the authenticated user inside a handler. Unlike
+// CheckPermission it takes identity and token from the context and uses the permission cache.
+// Treat an error as a refusal.
+func (s *SSOTAuth) HasPermission(c *gin.Context, permission string) (bool, error) {
+	return s.permMiddleware.Has(c, permission)
+}
+
+// CheckPermissionContext is CheckPermission with a context and the permission cache.
+// Treat an error as a refusal.
+func (s *SSOTAuth) CheckPermissionContext(ctx context.Context, userID, sessionID, permission, token string) (bool, error) {
+	return s.permMiddleware.Check(ctx, userID, sessionID, permission, token)
+}
+
+// GetUserRoles returns the role names of the token's owner in this application (cached for
+// PermissionCacheTTL). See ssot.Client.GetUserRoles for what SDM does and does not list.
+func (s *SSOTAuth) GetUserRoles(ctx context.Context, token string) ([]string, error) {
+	return s.permMiddleware.Roles(ctx, token)
+}
+
+// GetUserProfile returns the profile, including NIP, of the token's owner. Not cached.
+func (s *SSOTAuth) GetUserProfile(ctx context.Context, token string) (*ssot.UserProfile, error) {
+	return s.ssotClient.GetUserProfile(ctx, token)
+}
+
+// VerifyToken runs the same verification as AuthMiddleware for the configured VerifyMode, for use
+// outside the Gin chain (e.g. WebSocket). Any error means the token must not be accepted;
+// ssot.ErrTokenRevoked and the jwt.Err* errors except jwt.ErrKeySourceUnavailable are verdicts on
+// the token, everything else means SDM could not be asked.
+func (s *SSOTAuth) VerifyToken(ctx context.Context, token string) (*jwt.SSOTClaims, error) {
+	return s.authMiddleware.Verify(ctx, token)
 }
 
 // CheckPermission checks if a user has a specific permission
@@ -153,12 +263,22 @@ func (s *SSOTAuth) CheckRole(userID, sessionID, role string, token ...string) (b
 }
 
 // ValidateToken validates a JWT token and returns the claims
-// This is useful for validating tokens outside of middleware
+// This is useful for validating tokens outside of middleware. It verifies locally only, except in
+// VerifySDM mode where it equals VerifyToken; prefer VerifyToken.
 func (s *SSOTAuth) ValidateToken(tokenString string) (*jwt.SSOTClaims, error) {
+	if s.config.VerifyMode == VerifySDM {
+		return s.VerifyToken(context.Background(), tokenString)
+	}
 	return s.jwtService.ValidateToken(tokenString)
 }
 
 // Helper functions exported for convenience
+
+// GetUnitScope returns the scope stored by InjectUnitScope. Without that middleware ok is false and
+// the scope allows nothing.
+func GetUnitScope(c *gin.Context) (unit.Scope, bool) {
+	return unit.ScopeFromContext(c.Request.Context())
+}
 
 // GetIsDelegated reports whether the token was issued via delegation
 func GetIsDelegated(c *gin.Context) bool {
